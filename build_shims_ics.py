@@ -1597,7 +1597,7 @@ static void openkkes_h264_prio_init(void) {
     if (!fp) return;
     char line[512];
     int patched = 0;
-    while (fgets(line, sizeof(line), fp) && patched < 2) {
+    while (fgets(line, sizeof(line), fp) && patched < 3) {
         if (!strstr(line, "libmonochrome.so")) continue;
         unsigned long start = 0, end = 0;
         char perms[8];
@@ -1617,6 +1617,15 @@ static void openkkes_h264_prio_init(void) {
                         if (!(orig_prot & PROT_WRITE)) mprotect((void *)page, 4096, orig_prot);
                         patched++;
                     }
+                }
+            }
+            if (i + 12 <= len && p[i] == 0 && p[i + 11] == 0 && memcmp(p + i + 1, "video/webm", 10) == 0) {
+                uintptr_t page = ((uintptr_t)(p + i + 10)) & ~(uintptr_t)4095;
+                int orig_prot = PROT_READ | (perms[1] == 'w' ? PROT_WRITE : 0) | (perms[2] == 'x' ? PROT_EXEC : 0);
+                if ((orig_prot & PROT_WRITE) || mprotect((void *)page, 4096, orig_prot | PROT_WRITE) == 0) {
+                    p[i + 10] = '_';
+                    if (!(orig_prot & PROT_WRITE)) mprotect((void *)page, 4096, orig_prot);
+                    patched++;
                 }
             }
         }
