@@ -595,15 +595,20 @@ def patch_libmonochrome_mediacrypto(so_path: str):
             b[idx:idx + len(old_libegl)] = new_libegl
             libegl_n += 1
             idx = b.find(old_libegl, idx + len(old_libegl))
-    # Keep video/webm, vp09, av01 intact on disk so Android 4.0 (API 14-15, no MediaCodec) can play
-    # VP9/AV1 via software decode on both ARMv7 & x86; libOpenKKES.so disables vp09/av01 at runtime
-    # ONLY on Android 4.1-4.4 (API 16-20) so YouTube uses H.264 HW MediaCodec (no Adreno 320 pink video).
+    # On ARMv7: disable video/webm, vp09, av01 so YouTube serves H.264 (hardware MediaCodec +
+    # SurfaceTexture -> ZERO pink video on Adreno 320 and much lower CPU usage).
+    # On x86: keep video/webm, vp09, av01 intact so Android 4.0 x86 (no MediaCodec) works cleanly.
     codec_n = 0
-    for old_c, new_c in (
-        (b"\x00video/web_\x00", b"\x00video/webm\x00"),
-        (b"\x00vp0_\x00", b"\x00vp09\x00"),
-        (b"\x00av0_\x00", b"\x00av01\x00"),
-    ):
+    codec_pairs = (
+        ((b"\x00video/webm\x00", b"\x00video/web_\x00"),
+         (b"\x00vp09\x00", b"\x00vp0_\x00"),
+         (b"\x00av01\x00", b"\x00av0_\x00"))
+        if ("arm" in so_path.lower()) else
+        ((b"\x00video/web_\x00", b"\x00video/webm\x00"),
+         (b"\x00vp0_\x00", b"\x00vp09\x00"),
+         (b"\x00av0_\x00", b"\x00av01\x00"))
+    )
+    for old_c, new_c in codec_pairs:
         idx = b.find(old_c)
         while idx >= 0:
             b[idx:idx + len(old_c)] = new_c

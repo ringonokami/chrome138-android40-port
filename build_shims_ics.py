@@ -1575,63 +1575,6 @@ SLresult slCreateEngine(SLObjectItf *pEngine, SLuint32 numOptions, const SLEngin
     *pEngine = (SLObjectItf)&ep->vtable;
     return SL_RESULT_SUCCESS;
 }
-
-#include <sys/mman.h>
-#include <stdio.h>
-#include <string.h>
-#include <stdlib.h>
-
-extern int __system_property_get(const char *name, char *value);
-
-/* On Android 4.1-4.4 (API 16-20), disable vp09/av01 at runtime in libmonochrome.so so YouTube
- * serves H.264 (hardware MediaCodec + SurfaceTexture -> no pink video on Adreno 320).
- * On Android 4.0 (API 14-15, no MediaCodec), leave vp09/av01 intact so SW video works on real 4.0 devices! */
-__attribute__((constructor))
-static void openkkes_h264_prio_init(void) {
-    char prop[32];
-    prop[0] = 0;
-    __system_property_get("ro.build.version.sdk", prop);
-    int sdk = atoi(prop);
-    if (sdk < 16 || sdk >= 21) return;
-    FILE *fp = fopen("/proc/self/maps", "r");
-    if (!fp) return;
-    char line[512];
-    int patched = 0;
-    while (fgets(line, sizeof(line), fp) && patched < 3) {
-        if (!strstr(line, "libmonochrome.so")) continue;
-        unsigned long start = 0, end = 0;
-        char perms[8];
-        if (sscanf(line, "%lx-%lx %7s", &start, &end, perms) != 3) continue;
-        if (perms[0] != 'r') continue;
-        if (end <= start || (end - start) > 160UL * 1024UL * 1024UL) continue;
-        unsigned char *p = (unsigned char *)start;
-        size_t len = (size_t)(end - start);
-        for (size_t i = 0; i + 6 <= len; i++) {
-            if (p[i] == 0 && p[i + 5] == 0) {
-                if ((p[i + 1] == 'v' && p[i + 2] == 'p' && p[i + 3] == '0' && p[i + 4] == '9') ||
-                    (p[i + 1] == 'a' && p[i + 2] == 'v' && p[i + 3] == '0' && p[i + 4] == '1')) {
-                    uintptr_t page = ((uintptr_t)(p + i + 4)) & ~(uintptr_t)4095;
-                    int orig_prot = PROT_READ | (perms[1] == 'w' ? PROT_WRITE : 0) | (perms[2] == 'x' ? PROT_EXEC : 0);
-                    if ((orig_prot & PROT_WRITE) || mprotect((void *)page, 4096, orig_prot | PROT_WRITE) == 0) {
-                        p[i + 4] = '_';
-                        if (!(orig_prot & PROT_WRITE)) mprotect((void *)page, 4096, orig_prot);
-                        patched++;
-                    }
-                }
-            }
-            if (i + 12 <= len && p[i] == 0 && p[i + 11] == 0 && memcmp(p + i + 1, "video/webm", 10) == 0) {
-                uintptr_t page = ((uintptr_t)(p + i + 10)) & ~(uintptr_t)4095;
-                int orig_prot = PROT_READ | (perms[1] == 'w' ? PROT_WRITE : 0) | (perms[2] == 'x' ? PROT_EXEC : 0);
-                if ((orig_prot & PROT_WRITE) || mprotect((void *)page, 4096, orig_prot | PROT_WRITE) == 0) {
-                    p[i + 10] = '_';
-                    if (!(orig_prot & PROT_WRITE)) mprotect((void *)page, 4096, orig_prot);
-                    patched++;
-                }
-            }
-        }
-    }
-    fclose(fp);
-}
 '''
 
 LIBEGL_ICS_C = r'''
