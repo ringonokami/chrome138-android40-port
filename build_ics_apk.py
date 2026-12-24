@@ -603,7 +603,7 @@ def patch_libmonochrome_mediacrypto(so_path: str):
         ((b"\x00video/webm\x00", b"\x00video/web_\x00"),
          (b"\x00vp09\x00", b"\x00vp0_\x00"),
          (b"\x00av01\x00", b"\x00av0_\x00"),
-         (b"\x00audio/mp4\x00", b"\x00audio/mp_\x00"))
+         (b"\x00audio/mp_\x00", b"\x00audio/mp4\x00"))
         if ("arm" in so_path.lower()) else
         ((b"\x00video/web_\x00", b"\x00video/webm\x00"),
          (b"\x00vp0_\x00", b"\x00vp09\x00"),
