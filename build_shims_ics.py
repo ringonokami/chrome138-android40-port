@@ -1057,7 +1057,7 @@ int AHardwareBuffer_allocate(const void *desc, void **outBuffer) {
  * ========================================================================= */
 int AAudio_createStreamBuilder(void **b) { if (b) *b = NULL; return -897; }
 int AAudioStreamBuilder_delete(void *b) { (void)b; return 0; }
-int AAudioStreamBuilder_openStream(void *b, void **s) { (void)b; if (s) *s = NULL; return -897; }
+int AAudioStreamBuilder_openStream(void *b, void **s) { (void)b; if (s) *s = NULL; __android_log_print(4, "IcsAAudio", "openStream -> -897"); return -897; }
 void AAudioStreamBuilder_setChannelCount(void *b, int32_t c) { (void)b; (void)c; }
 void AAudioStreamBuilder_setDataCallback(void *b, void *cb, void *ud) { (void)b; (void)cb; (void)ud; }
 void AAudioStreamBuilder_setDeviceId(void *b, int32_t id) { (void)b; (void)id; }
@@ -1481,6 +1481,15 @@ static SLresult eng_CreateAudioPlayer(SLEngineItf self, SLObjectItf *pPlayer,
         SLObjectItf real_player = NULL;
         SLresult r = (*e->real_eng)->CreateAudioPlayer(e->real_eng, &real_player, &src16, pAudioSnk,
                                                        numInterfaces, pInterfaceIds, pInterfaceRequired);
+        if (r != SL_RESULT_SUCCESS && numInterfaces > 0 && numInterfaces <= 8 && pInterfaceRequired) {
+            SLboolean optReq[8];
+            for (SLuint32 i = 0; i < numInterfaces; i++) optReq[i] = 0;
+            r = (*e->real_eng)->CreateAudioPlayer(e->real_eng, &real_player, &src16, pAudioSnk,
+                                                  numInterfaces, pInterfaceIds, optReq);
+        }
+        __android_log_print(4, "IcsOpenSL", "CreateAudioPlayer(PCM_EX ch=%u rate=%u nif=%u) -> %u",
+                            (unsigned)pcm16.numChannels, (unsigned)pcm16.samplesPerSec,
+                            (unsigned)numInterfaces, (unsigned)r);
         if (r != SL_RESULT_SUCCESS) return r;
         PlayerObjProxy *pp = (PlayerObjProxy *)calloc(1, sizeof(PlayerObjProxy));
         if (!pp) { (*real_player)->Destroy(real_player); return SL_RESULT_MEMORY_FAILURE; }
@@ -1496,6 +1505,13 @@ static SLresult eng_CreateAudioPlayer(SLEngineItf self, SLObjectItf *pPlayer,
     SLObjectItf real_player = NULL;
     SLresult r = (*e->real_eng)->CreateAudioPlayer(e->real_eng, &real_player, pAudioSrc, pAudioSnk,
                                                    numInterfaces, pInterfaceIds, pInterfaceRequired);
+    if (r != SL_RESULT_SUCCESS && numInterfaces > 0 && numInterfaces <= 8 && pInterfaceRequired) {
+        SLboolean optReq[8];
+        for (SLuint32 i = 0; i < numInterfaces; i++) optReq[i] = 0;
+        r = (*e->real_eng)->CreateAudioPlayer(e->real_eng, &real_player, pAudioSrc, pAudioSnk,
+                                              numInterfaces, pInterfaceIds, optReq);
+    }
+    __android_log_print(4, "IcsOpenSL", "CreateAudioPlayer(PCM nif=%u) -> %u", (unsigned)numInterfaces, (unsigned)r);
     if (r != SL_RESULT_SUCCESS) return r;
     PlayerObjProxy *pp = (PlayerObjProxy *)calloc(1, sizeof(PlayerObjProxy));
     if (!pp) { (*real_player)->Destroy(real_player); return SL_RESULT_MEMORY_FAILURE; }
