@@ -597,9 +597,10 @@ def patch_libmonochrome_mediacrypto(so_path: str):
             idx = b.find(old_libegl, idx + len(old_libegl))
     # Force YouTube / HTML5 video to serve H.264 (hardware MediaCodec + SurfaceTexture) instead of
     # software VP9/AV1 (which fails Adreno 320 EGLImage Y_U_V -> pink video + 100% CPU freeze).
+    # Keep "video/webm" intact so MimeUtil/Blink never hits NULL lookup on x86 ICS; only disable vp09/av01.
     codec_n = 0
     for old_c, new_c in (
-        (b"\x00video/webm\x00", b"\x00video/web_\x00"),
+        (b"\x00video/web_\x00", b"\x00video/webm\x00"),
         (b"\x00vp09\x00", b"\x00vp0_\x00"),
         (b"\x00av01\x00", b"\x00av0_\x00"),
     ):
