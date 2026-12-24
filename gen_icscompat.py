@@ -1,0 +1,3649 @@
+#!/usr/bin/env python3
+"""
+Generate & compile Android 4.0 ICS (API 14/15) Java compatibility library (`icscompat`):
+  - Reuses all 147 kkcompat classes (Java 8 + API 20-26 shims), patched for API 15 clean compilation
+  - Adds all 125 missing API 16-19 classes (Choreographer, DisplayManager, ArrayMap, LongSparseArray,
+    SparseLongArray, AtomicFile, Settings$Global, X509TrustManagerExtensions, Objects, StandardCharsets,
+    dual-mode MediaCodec/MediaFormat/MediaCodecInfo/MediaCodecList/MediaCrypto, IcsMediaConfig, etc.)
+  - Adds j$.AndroidIcsCompat for all 293 missing API 16-19 methods & 6 missing fields
+  - Compiles strictly against ANDROID_HOME\\platforms\\android-15\\android.jar (-source 7 -target 7 -> DEX 035)!
+"""
+import os
+import re
+import shutil
+import subprocess
+import zipfile
+
+PROJ = r"."
+KK_PROJ = r"../chrome138-kk-port"
+M_J8_SRC = r"~\.gemini\antigravity\scratch\chrome138-m-port\j8compat_src"
+SRC_DIR = os.path.join(PROJ, "icscompat_src")
+CLS_DIR = os.path.join(PROJ, "icscompat_cls")
+SMALI_DIR = os.path.join(PROJ, "icscompat_smali")
+
+JAVAC = r"ANDROID_ROOT\jdk\bin\javac.exe"
+JAVA = r"ANDROID_ROOT\jdk\bin\java.exe"
+ANDROID_15 = r"ANDROID_HOME\platforms\android-15\android.jar"
+DX = r"ANDROID_HOME\build-tools\28.0.3\lib\dx.jar"
+APKTOOL = r"~\.gemini\antigravity\scratch\chrome-gb-port\tools\apktool.jar"
+
+os.makedirs(PROJ, exist_ok=True)
+for d in (SRC_DIR, CLS_DIR, SMALI_DIR):
+    if os.path.exists(d):
+        shutil.rmtree(d)
+    os.makedirs(d, exist_ok=True)
+
+# 1. Copy all kkcompat_src Java files from chrome138-kk-port (already includes M_J8_SRC + all API 20-26 shims)
+kk_src = os.path.join(KK_PROJ, "kkcompat_src")
+shutil.copytree(kk_src, SRC_DIR, dirs_exist_ok=True)
+
+# Patch any API 16-19 usages inside copied kkcompat_src so they compile cleanly against android-15.jar!
+for dp, _, fns in os.walk(SRC_DIR):
+    for fn in fns:
+        if not fn.endswith(".java"):
+            continue
+        fp = os.path.join(dp, fn)
+        t = open(fp, "r", encoding="utf-8").read()
+        nt = t
+        # Replace java.nio.charset.StandardCharsets / java.util.Objects / java.lang.AutoCloseable if any
+        nt = nt.replace("import java.util.Objects;", "import j$.util.Objects;")
+        nt = nt.replace("import java.nio.charset.StandardCharsets;", "import j$.nio.charset.StandardCharsets;")
+        nt = nt.replace("java.util.Objects.", "j$.util.Objects.")
+        nt = nt.replace("java.nio.charset.StandardCharsets.", "j$.nio.charset.StandardCharsets.")
+        nt = nt.replace("android.util.ArrayMap", "j$.util.ArrayMap")
+        nt = nt.replace("android.util.LongSparseArray", "j$.util.LongSparseArray")
+        nt = nt.replace("android.os.UserHandle", "j$.os.UserHandle")
+        nt = nt.replace("android.os.CancellationSignal", "j$.os.CancellationSignal")
+        nt = nt.replace("android.transition.Transition", "j$.transition.Transition")
+        nt = nt.replace("android.transition.Fade", "j$.transition.Fade")
+        nt = nt.replace("android.bluetooth.BluetoothManager", "j$.bluetooth.BluetoothManager")
+        nt = nt.replace("Context.DISPLAY_SERVICE", '"display"')
+        nt = nt.replace("Context.MEDIA_ROUTER_SERVICE", '"media_router"')
+        nt = nt.replace("Context.USER_SERVICE", '"user"')
+        nt = nt.replace("Context.CAPTIONING_SERVICE", '"captioning"')
+        nt = nt.replace("Context.APP_OPS_SERVICE", '"appops"')
+        nt = nt.replace("Context.BLUETOOTH_SERVICE", '"bluetooth"')
+        nt = nt.replace("Context.PRINT_SERVICE", '"print"')
+        nt = nt.replace("View.LAYOUT_DIRECTION_LTR", "0")
+        nt = nt.replace("android.media.MediaCodecInfo", "j$.media.MediaCodecInfo")
+        nt = nt.replace("android.media.MediaCodecList", "j$.media.MediaCodecList")
+        nt = nt.replace("android.media.MediaCodec", "j$.media.MediaCodec")
+        nt = nt.replace("android.media.MediaFormat", "j$.media.MediaFormat")
+        nt = nt.replace("android.media.MediaCrypto", "j$.media.MediaCrypto")
+        nt = nt.replace("android.media.MediaDrm", "j$.media.MediaDrm")
+        nt = nt.replace("android.media.AudioTimestamp", "j$.media.AudioTimestamp")
+        nt = nt.replace("android.media.Image", "j$.media.Image")
+        nt = nt.replace("android.app.ActivityOptions", "j$.app.ActivityOptions")
+        nt = nt.replace("android.app.AppOpsManager", "j$.app.AppOpsManager")
+        nt = nt.replace("android.app.Notification.Action", "j$.app.NotificationAction")
+        nt = nt.replace("Notification.Action", "j$.app.NotificationAction")
+        nt = nt.replace("Notification.BigPictureStyle", "j$.app.NotificationBigPictureStyle")
+        nt = nt.replace("Notification.BigTextStyle", "j$.app.NotificationBigTextStyle")
+        nt = nt.replace("Notification.Style", "j$.app.NotificationStyle")
+        nt = nt.replace("AccessibilityNodeInfo.CollectionInfo", "j$.view.accessibility.CollectionInfo")
+        nt = nt.replace("AccessibilityNodeInfo.CollectionItemInfo", "j$.view.accessibility.CollectionItemInfo")
+        nt = nt.replace("AccessibilityNodeInfo.RangeInfo", "j$.view.accessibility.RangeInfo")
+        nt = nt.replace("android.media.MediaRouter", "j$.media.MediaRouter")
+        nt = nt.replace("android.media.MediaExtractor", "j$.media.MediaExtractor")
+        nt = nt.replace("android.os.UserManager", "j$.os.UserManager")
+        nt = nt.replace("android.text.TextDirectionHeuristic", "j$.text.TextDirectionHeuristic")
+        nt = nt.replace("android.text.TextDirectionHeuristics", "j$.text.TextDirectionHeuristics")
+        nt = nt.replace("Process.myUserHandle()", "j$.os.UserHandle.OWNER")
+        nt = nt.replace("android.graphics.Path.Op", "j$.graphics.PathOp")
+        nt = nt.replace("android.print.", "j$.print.")
+        nt = nt.replace("android.service.notification.StatusBarNotification", "j$.service.notification.StatusBarNotification")
+        nt = nt.replace("android.hardware.display.DisplayManager", "j$.hardware.display.DisplayManager")
+        nt = nt.replace("android.view.Choreographer", "j$.view.Choreographer")
+        nt = nt.replace("android.view.ViewOverlay", "j$.view.ViewOverlay")
+        nt = nt.replace("android.view.ViewGroupOverlay", "j$.view.ViewGroupOverlay")
+        nt = nt.replace("android.view.WindowId", "j$.view.WindowId")
+        nt = nt.replace("android.view.accessibility.AccessibilityNodeProvider", "j$.view.accessibility.AccessibilityNodeProvider")
+        nt = nt.replace("android.view.accessibility.CaptioningManager", "j$.view.accessibility.CaptioningManager")
+        # Fix specific API 16-19 method calls inside AndroidMCompat.java
+        if fn == "AndroidMCompat.java":
+            nt = nt.replace("v.requestFitSystemWindows();", "{}")
+            nt = nt.replace("km.isKeyguardSecure()", "false")
+            nt = nt.replace("b.addAction(a.icon, a.title, a.actionIntent);", "{}")
+            nt = nt.replace("b.setExtras(extras);", "{}")
+            nt = nt.replace("cfg.setLocale(locales.get(0));", "cfg.locale = locales.get(0);")
+            nt = nt.replace("tv.setTextLocale(locales.get(0));", "{}")
+            nt = nt.replace("p.setTextLocale(locales.get(0));", "{}")
+            nt = nt.replace(
+                "public static Canvas lockHardwareCanvas(Surface s) { return s.lockCanvas(null); }",
+                "public static Canvas lockHardwareCanvas(Surface s) { try { return s != null ? s.lockCanvas(null) : null; } catch (Throwable t) { return null; } }"
+            )
+            nt = nt.replace(
+                "public static Object getSystemService(Context ctx, String name) {",
+                "public static Object getSystemService(Context ctx, String name) {\n"
+                "        if (ctx != null && name != null) {\n"
+                "            if (\"display\".equals(name)) return new j$.hardware.display.DisplayManager(ctx);\n"
+                "            if (\"input\".equals(name)) return new j$.hardware.input.InputManager();\n"
+                "            if (\"user\".equals(name)) return new j$.os.UserManager();\n"
+                "            if (\"appops\".equals(name)) return new j$.app.AppOpsManager();\n"
+                "            if (\"bluetooth\".equals(name)) return new j$.bluetooth.BluetoothManager();\n"
+                "            if (\"print\".equals(name)) return new j$.print.PrintManager();\n"
+                "            if (\"captioning\".equals(name)) return new j$.view.accessibility.CaptioningManager();\n"
+                "            if (\"media_router\".equals(name)) return new j$.media.MediaRouter();\n"
+                "        }",
+                1,
+            )
+            nt = nt.replace(
+                "public static <T> T getSystemService(Context ctx, Class<T> cls) {",
+                "public static <T> T getSystemService(Context ctx, Class<T> cls) {\n"
+                "        if (cls == j$.hardware.display.DisplayManager.class) return (T) new j$.hardware.display.DisplayManager(ctx);\n"
+                "        if (cls == j$.hardware.input.InputManager.class) return (T) new j$.hardware.input.InputManager();\n"
+                "        if (cls == j$.os.UserManager.class) return (T) new j$.os.UserManager();\n"
+                "        if (cls == j$.app.AppOpsManager.class) return (T) new j$.app.AppOpsManager();\n"
+                "        if (cls == j$.bluetooth.BluetoothManager.class) return (T) new j$.bluetooth.BluetoothManager();\n"
+                "        if (cls == j$.print.PrintManager.class) return (T) new j$.print.PrintManager();\n"
+                "        if (cls == j$.view.accessibility.CaptioningManager.class) return (T) new j$.view.accessibility.CaptioningManager();\n"
+                "        if (cls == j$.media.MediaRouter.class) return (T) new j$.media.MediaRouter();",
+                1,
+            )
+            assert 'if ("display".equals(name))' in nt, "AndroidMCompat getSystemService(String) patch failed!"
+            nt = nt.replace("tv.getCompoundDrawablesRelative()", "tv.getCompoundDrawables()")
+            nt = nt.replace("d.getRealMetrics(dm);", "d.getMetrics(dm);")
+            nt = nt.replace("d.getRealSize(p);", "d.getSize(p);")
+            nt = nt.replace("Integer.compare(", "j$.AndroidIcsCompat.intCompare(")
+            nt = nt.replace("Long.compare(", "j$.AndroidIcsCompat.longCompare(")
+            nt = nt.replace("Boolean.compare(", "j$.AndroidIcsCompat.boolCompare(")
+            nt = nt.replace("b.getNotification()", "b.getNotification()")
+            nt = nt.replace("nb.build()", "nb.getNotification()")
+            nt = nt.replace("v.setBackground(", "v.setBackgroundDrawable(")
+            nt = nt.replace("v.isAttachedToWindow()", "(v.getWindowToken() != null)")
+            nt = nt.replace("v.isLaidOut()", "(v.getWidth() > 0 || v.getHeight() > 0)")
+            nt = nt.replace("v.getPaddingStart()", "v.getPaddingLeft()")
+            nt = nt.replace("v.getPaddingEnd()", "v.getPaddingRight()")
+            nt = nt.replace("v.setPaddingRelative(", "v.setPadding(")
+            nt = nt.replace("v.postOnAnimation(", "v.post(")
+            nt = nt.replace("v.postInvalidateOnAnimation()", "v.postInvalidate()")
+            nt = nt.replace("a.isDestroyed()", "a.isFinishing()")
+            nt = nt.replace("ctx.startActivity(i, b);", "ctx.startActivity(i);")
+            nt = nt.replace("a.startActivity(i, b);", "a.startActivity(i);")
+            nt = nt.replace("a.startActivityForResult(i, r, b);", "a.startActivityForResult(i, r);")
+            # Remove API 19 MediaCodecInfo.CodecCapabilities methods in AndroidMCompat if they conflict
+            nt = nt.replace("public static MediaCodecInfo.CodecCapabilities mci_getCapabilitiesForType(",
+                            "public static j$.media.MediaCodecInfo.CodecCapabilities mci_getCapabilitiesForType(")
+            nt = nt.replace("mci.getCapabilitiesForType(type)", "mci.getCapabilitiesForType(type)")
+            # Replace mergeKitKatPerfArgs body to delegate to IcsMediaConfig! (Matches String[] existing OR orig)
+            nt = re.sub(
+                r"public static String\[\] mergeKitKatPerfArgs\(String\[\] \w+\) \{[\s\S]*?\n    \}",
+                "public static String[] mergeKitKatPerfArgs(String[] orig) {\n        return j$.media.IcsMediaConfig.mergeIcsPerfArgs(orig);\n    }",
+                nt,
+                count=1,
+            )
+            # Wire real ViewOutlineProvider + setClipToOutline rounded corners on Android 4.0!
+            nt = nt.replace(
+                "public static boolean getClipToOutline(View v) { return false; }",
+                "public static boolean getClipToOutline(View v) { return j$.AndroidIcsCompat.getClipToOutline(v); }",
+            )
+            nt = nt.replace(
+                "public static void setClipToOutline(View v, boolean clip) {}",
+                "public static void setClipToOutline(View v, boolean clip) { j$.AndroidIcsCompat.setClipToOutline(v, clip); }",
+            )
+            nt = nt.replace(
+                "public static ViewOutlineProvider getOutlineProvider(View v) { return ViewOutlineProvider.BACKGROUND; }",
+                "public static ViewOutlineProvider getOutlineProvider(View v) { return j$.AndroidIcsCompat.getOutlineProvider(v); }",
+            )
+            nt = nt.replace(
+                "public static void setOutlineProvider(View v, ViewOutlineProvider p) {}",
+                "public static void setOutlineProvider(View v, ViewOutlineProvider p) { j$.AndroidIcsCompat.setOutlineProvider(v, p); }",
+            )
+            nt = nt.replace(
+                "public static void invalidateOutline(View v) {}",
+                "public static void invalidateOutline(View v) { j$.AndroidIcsCompat.invalidateOutline(v); }",
+            )
+            # Guard API 21-23 virtual-overload recursion bombs (StackOverflowError on Android 5.0-6.0!):
+            #   - Drawable.inflate(r,p,a) -> calls this.inflate(r,p,a,null) on API 21+ (SurfaceColorDrawable)
+            #   - EdgeEffect.onPull(f) -> calls this.onPull(f, 0.5f) on API 21+ (id2)
+            #   - TextView.setTextAppearance(ctx, id) -> calls this.setTextAppearance(id) on API 23+ (Chip)
+            #   - Activity.requestPermissions -> forward via reflection on API 23+ so runtime permissions work!
+            nt = nt.replace(
+                "public static void requestPermissions(Activity a, String[] perms, int reqCode) {}",
+                "public static void requestPermissions(Activity a, String[] perms, int reqCode) {\n"
+                "        if (a != null && Build.VERSION.SDK_INT >= 23) {\n"
+                "            try {\n"
+                "                Activity.class.getMethod(\"requestPermissions\", String[].class, int.class).invoke(a, perms, reqCode);\n"
+                "            } catch (Throwable ignored) {}\n"
+                "        }\n"
+                "    }",
+            )
+            nt = nt.replace(
+                "public static void inflate(Drawable d, Resources r, XmlPullParser p, AttributeSet a, Resources.Theme t) throws Exception {\n        d.inflate(r, p, a);\n    }",
+                "private static final ThreadLocal<Boolean> sInInflate = new ThreadLocal<Boolean>();\n"
+                "    public static void inflate(Drawable d, Resources r, XmlPullParser p, AttributeSet a, Resources.Theme t) throws Exception {\n"
+                "        if (d == null || Boolean.TRUE.equals(sInInflate.get())) return;\n"
+                "        sInInflate.set(Boolean.TRUE);\n"
+                "        try { d.inflate(r, p, a); } finally { sInInflate.remove(); }\n"
+                "    }",
+            )
+            nt = nt.replace(
+                "public static void onPull(EdgeEffect ee, float delta, float disp) { ee.onPull(delta); }",
+                "private static final ThreadLocal<Boolean> sInOnPull = new ThreadLocal<Boolean>();\n"
+                "    public static void onPull(EdgeEffect ee, float delta, float disp) {\n"
+                "        if (ee == null || Boolean.TRUE.equals(sInOnPull.get())) return;\n"
+                "        sInOnPull.set(Boolean.TRUE);\n"
+                "        try { ee.onPull(delta); } finally { sInOnPull.remove(); }\n"
+                "    }",
+            )
+            nt = nt.replace(
+                "public static void setTextAppearance(TextView tv, int resId) {\n        if (tv != null) tv.setTextAppearance(tv.getContext(), resId);\n    }",
+                "private static final ThreadLocal<Boolean> sInSetTextApp = new ThreadLocal<Boolean>();\n"
+                "    public static void setTextAppearance(TextView tv, int resId) {\n"
+                "        if (tv == null || Boolean.TRUE.equals(sInSetTextApp.get())) return;\n"
+                "        sInSetTextApp.set(Boolean.TRUE);\n"
+                "        try { tv.setTextAppearance(tv.getContext(), resId); } finally { sInSetTextApp.remove(); }\n"
+                "    }",
+            )
+            nt = nt.replace(
+                "public static boolean clipOutPath(Canvas c, Path p) { return c.clipPath(p, Region.Op.DIFFERENCE); }",
+                "public static boolean clipOutPath(Canvas c, Path p) { return j$.AndroidIcsCompat.clipPath(c, p, Region.Op.DIFFERENCE); }",
+            )
+            nt = nt.replace(
+                "public static boolean clipOutRect(Canvas c, float l, float t, float r, float b) { return c.clipRect(l, t, r, b, Region.Op.DIFFERENCE); }",
+                "public static boolean clipOutRect(Canvas c, float l, float t, float r, float b) { return j$.AndroidIcsCompat.clipRect(c, l, t, r, b, Region.Op.DIFFERENCE); }",
+            )
+            nt = nt.replace(
+                "public static boolean clipOutRect(Canvas c, int l, int t, int r, int b) { return c.clipRect(l, t, r, b, Region.Op.DIFFERENCE); }",
+                "public static boolean clipOutRect(Canvas c, int l, int t, int r, int b) { return j$.AndroidIcsCompat.clipRect(c, (float) l, (float) t, (float) r, (float) b, Region.Op.DIFFERENCE); }",
+            )
+            nt = nt.replace(
+                "public static boolean clipOutRect(Canvas c, Rect r) { return c.clipRect(r, Region.Op.DIFFERENCE); }",
+                "public static boolean clipOutRect(Canvas c, Rect r) { return j$.AndroidIcsCompat.clipRect(c, r, Region.Op.DIFFERENCE); }",
+            )
+            nt = nt.replace(
+                "public static boolean clipOutRect(Canvas c, RectF r) { return c.clipRect(r, Region.Op.DIFFERENCE); }",
+                "public static boolean clipOutRect(Canvas c, RectF r) { return j$.AndroidIcsCompat.clipRect(c, r, Region.Op.DIFFERENCE); }",
+            )
+            # Fix Android 6.0 RecyclerView crash: AccessibilityNodeInfo.addAction(int) throws
+            # IllegalArgumentException for API 23+ R.id.accessibilityAction* IDs (e.g. 16908343)!
+            nt = nt.replace(
+                "public static void addAction(AccessibilityNodeInfo n, AccessibilityAction a) {\n        if (n != null && a != null) n.addAction(a.getId());\n    }",
+                "public static void addAction(AccessibilityNodeInfo n, AccessibilityAction a) {\n"
+                "        if (n == null || a == null) return;\n"
+                "        int id = a.getId();\n"
+                "        if (id > 0 && (id & (id - 1)) == 0 && id <= 0x00200000) {\n"
+                "            try { n.addAction(id); } catch (Throwable ignored) {}\n"
+                "        }\n"
+                "    }",
+            )
+            # Fix Android 5.0-6.0 3-dot Menu never opening:
+            # Returning stub CONSUMED(0,0,0,0) made AndroidX WindowInsetsCompat.Impl20 mix real reflected
+            # mVisibleInsets.bottom (nav bar = 126px) with fake systemBars.bottom (0px), fooling Chrome's
+            # KeyboardVisibilityDelegate (rU2.a) into thinking the soft keyboard is permanently open!
+            nt = nt.replace(
+                "public static WindowInsets getRootWindowInsets(View v) { return WindowInsets.CONSUMED; }",
+                "private static boolean sWiInit;\n"
+                "    private static java.lang.reflect.Method sGetRootWi, sWiSysL, sWiSysT, sWiSysR, sWiSysB, sWiStbL, sWiStbT, sWiStbR, sWiStbB;\n"
+                "    private static void initWindowInsetsReflect() {\n"
+                "        if (sWiInit) return;\n"
+                "        sWiInit = true;\n"
+                "        if (Build.VERSION.SDK_INT >= 23) {\n"
+                "            try {\n"
+                "                sGetRootWi = View.class.getMethod(\"getRootWindowInsets\");\n"
+                "                Class<?> wic = Class.forName(\"android.view.WindowInsets\");\n"
+                "                sWiSysL = wic.getMethod(\"getSystemWindowInsetLeft\");\n"
+                "                sWiSysT = wic.getMethod(\"getSystemWindowInsetTop\");\n"
+                "                sWiSysR = wic.getMethod(\"getSystemWindowInsetRight\");\n"
+                "                sWiSysB = wic.getMethod(\"getSystemWindowInsetBottom\");\n"
+                "                sWiStbL = wic.getMethod(\"getStableInsetLeft\");\n"
+                "                sWiStbT = wic.getMethod(\"getStableInsetTop\");\n"
+                "                sWiStbR = wic.getMethod(\"getStableInsetRight\");\n"
+                "                sWiStbB = wic.getMethod(\"getStableInsetBottom\");\n"
+                "            } catch (Throwable ignored) {}\n"
+                "        }\n"
+                "    }\n"
+                "    public static WindowInsets getRootWindowInsets(View v) {\n"
+                "        if (v == null) return WindowInsets.CONSUMED;\n"
+                "        if (Build.VERSION.SDK_INT >= 23) {\n"
+                "            initWindowInsetsReflect();\n"
+                "            if (sGetRootWi != null && sWiSysB != null) {\n"
+                "                try {\n"
+                "                    Object rwi = sGetRootWi.invoke(v);\n"
+                "                    if (rwi == null) return WindowInsets.CONSUMED;\n"
+                "                    int l = (Integer) sWiSysL.invoke(rwi);\n"
+                "                    int t = (Integer) sWiSysT.invoke(rwi);\n"
+                "                    int r = (Integer) sWiSysR.invoke(rwi);\n"
+                "                    int b = (Integer) sWiSysB.invoke(rwi);\n"
+                "                    int sl = sWiStbL != null ? (Integer) sWiStbL.invoke(rwi) : l;\n"
+                "                    int st = sWiStbT != null ? (Integer) sWiStbT.invoke(rwi) : t;\n"
+                "                    int sr = sWiStbR != null ? (Integer) sWiStbR.invoke(rwi) : r;\n"
+                "                    int sb = sWiStbB != null ? (Integer) sWiStbB.invoke(rwi) : b;\n"
+                "                    return new WindowInsets(l, t, r, b, sl, st, sr, sb);\n"
+                "                } catch (Throwable ignored) {}\n"
+                "            }\n"
+                "        } else if (Build.VERSION.SDK_INT >= 20) {\n"
+                "            try {\n"
+                "                View root = v.getRootView();\n"
+                "                if (root != null && root.getHeight() > 0) {\n"
+                "                    Rect vis = new Rect();\n"
+                "                    root.getWindowVisibleDisplayFrame(vis);\n"
+                "                    int t = Math.max(0, vis.top);\n"
+                "                    int b = Math.max(0, root.getHeight() - vis.bottom);\n"
+                "                    int r = Math.max(0, root.getWidth() - vis.right);\n"
+                "                    int l = Math.max(0, vis.left);\n"
+                "                    return new WindowInsets(l, t, r, b, l, t, r, b);\n"
+                "                }\n"
+                "            } catch (Throwable ignored) {}\n"
+                "        }\n"
+                "        return WindowInsets.CONSUMED;\n"
+                "    }",
+            )
+            assert "sInOnPull" in nt and "sInSetTextApp" in nt and "sInInflate" in nt, "AndroidMCompat recursion guards failed!"
+            assert "0x00200000" in nt and "initWindowInsetsReflect" in nt, "AndroidMCompat API 23 fixes failed!"
+        if fn == "WindowInsets.java":
+            nt = (
+                "package j$.view;\n"
+                "import j$.util.Size;\n"
+                "import java.util.Collections;\n"
+                "import java.util.List;\n"
+                "public final class WindowInsets {\n"
+                "    public static final WindowInsets CONSUMED = new WindowInsets(0, 0, 0, 0);\n"
+                "    private final int mLeft, mTop, mRight, mBottom;\n"
+                "    private final int mStableL, mStableT, mStableR, mStableB;\n"
+                "    public WindowInsets(int l, int t, int r, int b) { this(l, t, r, b, l, t, r, b); }\n"
+                "    public WindowInsets(int l, int t, int r, int b, int sl, int st, int sr, int sb) {\n"
+                "        mLeft = l; mTop = t; mRight = r; mBottom = b;\n"
+                "        mStableL = sl; mStableT = st; mStableR = sr; mStableB = sb;\n"
+                "    }\n"
+                "    public WindowInsets(WindowInsets src) {\n"
+                "        if (src != null) {\n"
+                "            mLeft = src.mLeft; mTop = src.mTop; mRight = src.mRight; mBottom = src.mBottom;\n"
+                "            mStableL = src.mStableL; mStableT = src.mStableT; mStableR = src.mStableR; mStableB = src.mStableB;\n"
+                "        } else {\n"
+                "            mLeft = mTop = mRight = mBottom = mStableL = mStableT = mStableR = mStableB = 0;\n"
+                "        }\n"
+                "    }\n"
+                "    public int getSystemWindowInsetLeft() { return mLeft; }\n"
+                "    public int getSystemWindowInsetTop() { return mTop; }\n"
+                "    public int getSystemWindowInsetRight() { return mRight; }\n"
+                "    public int getSystemWindowInsetBottom() { return mBottom; }\n"
+                "    public int getStableInsetLeft() { return mStableL; }\n"
+                "    public int getStableInsetTop() { return mStableT; }\n"
+                "    public int getStableInsetRight() { return mStableR; }\n"
+                "    public int getStableInsetBottom() { return mStableB; }\n"
+                "    public boolean hasSystemWindowInsets() { return (mLeft | mTop | mRight | mBottom) != 0; }\n"
+                "    public boolean isConsumed() { return (mLeft | mTop | mRight | mBottom) == 0; }\n"
+                "    public boolean isRound() { return false; }\n"
+                "    public boolean isVisible(int typeMask) { return false; }\n"
+                "    public WindowInsets consumeSystemWindowInsets() { return new WindowInsets(0, 0, 0, 0, mStableL, mStableT, mStableR, mStableB); }\n"
+                "    public WindowInsets consumeStableInsets() { return new WindowInsets(mLeft, mTop, mRight, mBottom, 0, 0, 0, 0); }\n"
+                "    public WindowInsets consumeDisplayCutout() { return this; }\n"
+                "    public WindowInsets replaceSystemWindowInsets(int l, int t, int r, int b) { return new WindowInsets(l, t, r, b, mStableL, mStableT, mStableR, mStableB); }\n"
+                "    public WindowInsets inset(int l, int t, int r, int b) {\n"
+                "        return new WindowInsets(Math.max(0, mLeft - l), Math.max(0, mTop - t), Math.max(0, mRight - r), Math.max(0, mBottom - b),\n"
+                "            Math.max(0, mStableL - l), Math.max(0, mStableT - t), Math.max(0, mStableR - r), Math.max(0, mStableB - b));\n"
+                "    }\n"
+                "    public Size getFrame() { return new Size(0, 0); }\n"
+                "    public List<?> getBoundingRects(int typeMask) { return Collections.emptyList(); }\n"
+                "}\n"
+            )
+        if fn == "Outline.java":
+            nt = (
+                "package j$.graphics;\n"
+                "import android.graphics.Path;\n"
+                "import android.graphics.Rect;\n"
+                "public final class Outline {\n"
+                "    public int mLeft, mTop, mRight, mBottom;\n"
+                "    public float mRadius;\n"
+                "    public boolean mHasRoundRect;\n"
+                "    public Outline() {}\n"
+                "    public Outline(Outline src) { set(src); }\n"
+                "    public boolean canClip() { return mHasRoundRect; }\n"
+                "    public void set(Outline src) {\n"
+                "        if (src != null) { mLeft = src.mLeft; mTop = src.mTop; mRight = src.mRight; mBottom = src.mBottom; mRadius = src.mRadius; mHasRoundRect = src.mHasRoundRect; }\n"
+                "    }\n"
+                "    public void setAlpha(float alpha) {}\n"
+                "    public void setConvexPath(Path path) {}\n"
+                "    public void setPath(Path path) {}\n"
+                "    public void setEmpty() { mHasRoundRect = false; mRadius = 0f; }\n"
+                "    public void setRect(int l, int t, int r, int b) { mLeft = l; mTop = t; mRight = r; mBottom = b; mRadius = 0f; mHasRoundRect = false; }\n"
+                "    public void setRect(Rect r) { if (r != null) setRect(r.left, r.top, r.right, r.bottom); }\n"
+                "    public void setRoundRect(int l, int t, int r, int b, float radius) {\n"
+                "        mLeft = l; mTop = t; mRight = r; mBottom = b; mRadius = radius; mHasRoundRect = (radius > 0f);\n"
+                "    }\n"
+                "    public void setRoundRect(Rect r, float radius) { if (r != null) setRoundRect(r.left, r.top, r.right, r.bottom, radius); }\n"
+                "}\n"
+            )
+        if fn == "J8Compat.java":
+            if "forEach(java.util.Map" not in nt and "BiConsumer" not in nt:
+                nt = nt.replace(
+                    "public static <T> void forEach(Iterable<T> it, Consumer<? super T> action) {",
+                    "public static <K, V> void forEach(java.util.Map<K, V> map, j$.util.function.BiConsumer<? super K, ? super V> action) {\n"
+                    "        if (map == null || action == null) return;\n"
+                    "        for (java.util.Map.Entry<K, V> e : map.entrySet()) action.accept(e.getKey(), e.getValue());\n"
+                    "    }\n"
+                    "    public static <T> void forEach(Iterable<T> it, Consumer<? super T> action) {",
+                    1,
+                )
+        if fn == "Java8Compat.java":
+            nt = nt.replace("Integer.compare(", "j$.AndroidIcsCompat.intCompare(")
+            nt = nt.replace("Long.compare(", "j$.AndroidIcsCompat.longCompare(")
+            nt = nt.replace("Boolean.compare(", "j$.AndroidIcsCompat.boolCompare(")
+        if fn == "MultiDexCompat.java":
+            old_md = (
+                '        Method makeDexElements = findMethod(dexPathList, "makeDexElements", ArrayList.class, File.class, ArrayList.class);\n'
+                '        Object[] extraElements = (Object[]) makeDexElements.invoke(dexPathList, new ArrayList<File>(files), optDir, suppressed);'
+            )
+            new_md = (
+                '        Object[] extraElements;\n'
+                '        try {\n'
+                '            Method makeDexElements = findMethod(dexPathList, "makeDexElements", ArrayList.class, File.class, ArrayList.class);\n'
+                '            extraElements = (Object[]) makeDexElements.invoke(dexPathList, new ArrayList<File>(files), optDir, suppressed);\n'
+                '        } catch (NoSuchMethodException nsme) {\n'
+                '            Method makeDexElements = findMethod(dexPathList, "makeDexElements", ArrayList.class, File.class);\n'
+                '            extraElements = (Object[]) makeDexElements.invoke(dexPathList, new ArrayList<File>(files), optDir);\n'
+                '        }'
+            )
+            assert old_md in nt, "MultiDexCompat target not found!"
+            nt = nt.replace(old_md, new_md, 1)
+        if nt != t:
+            open(fp, "w", encoding="utf-8").write(nt)
+
+def add(rel_path, code):
+    fp = os.path.join(SRC_DIR, rel_path.replace("/", os.sep))
+    os.makedirs(os.path.dirname(fp), exist_ok=True)
+    open(fp, "w", encoding="utf-8").write(code.lstrip("\n"))
+
+# =========================================================================
+# 2. Core Java 7 / API 19 stdlib backports (AutoCloseable, Objects, StandardCharsets, ReflectiveOperationException)
+# =========================================================================
+add("j$/lang/AutoCloseable.java", """
+package j$.lang;
+public interface AutoCloseable {
+    void close() throws Exception;
+}
+""")
+
+add("j$/lang/ReflectiveOperationException.java", """
+package j$.lang;
+public class ReflectiveOperationException extends Exception {
+    public ReflectiveOperationException() { super(); }
+    public ReflectiveOperationException(String msg) { super(msg); }
+    public ReflectiveOperationException(String msg, Throwable cause) { super(msg, cause); }
+    public ReflectiveOperationException(Throwable cause) { super(cause); }
+}
+""")
+
+add("j$/nio/charset/StandardCharsets.java", """
+package j$.nio.charset;
+import java.nio.charset.Charset;
+public final class StandardCharsets {
+    public static final Charset US_ASCII = Charset.forName("US-ASCII");
+    public static final Charset ISO_8859_1 = Charset.forName("ISO-8859-1");
+    public static final Charset UTF_8 = Charset.forName("UTF-8");
+    public static final Charset UTF_16BE = Charset.forName("UTF-16BE");
+    public static final Charset UTF_16LE = Charset.forName("UTF-16LE");
+    public static final Charset UTF_16 = Charset.forName("UTF-16");
+    private StandardCharsets() {}
+}
+""")
+
+add("j$/util/Objects.java", """
+package j$.util;
+import java.util.Arrays;
+import java.util.Comparator;
+public final class Objects {
+    private Objects() {}
+    public static boolean equals(Object a, Object b) { return (a == b) || (a != null && a.equals(b)); }
+    public static boolean deepEquals(Object a, Object b) {
+        if (a == b) return true;
+        if (a == null || b == null) return false;
+        return Arrays.deepEquals(new Object[]{a}, new Object[]{b});
+    }
+    public static int hashCode(Object o) { return o != null ? o.hashCode() : 0; }
+    public static int hash(Object... values) { return Arrays.hashCode(values); }
+    public static String toString(Object o) { return String.valueOf(o); }
+    public static String toString(Object o, String nullDefault) { return (o != null) ? o.toString() : nullDefault; }
+    public static <T> int compare(T a, T b, Comparator<? super T> c) { return (a == b) ? 0 : c.compare(a, b); }
+    public static <T> T requireNonNull(T obj) { if (obj == null) throw new NullPointerException(); return obj; }
+    public static <T> T requireNonNull(T obj, String message) { if (obj == null) throw new NullPointerException(message); return obj; }
+    public static boolean isNull(Object obj) { return obj == null; }
+    public static boolean nonNull(Object obj) { return obj != null; }
+}
+""")
+
+# =========================================================================
+# 3. Core Android 4.1-4.4 Collections & Utilities (ArrayMap, LongSparseArray, SparseLongArray, AtomicFile)
+# =========================================================================
+add("j$/util/ArrayMap.java", """
+package j$.util;
+import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Set;
+import java.util.ArrayList;
+public final class ArrayMap<K, V> extends LinkedHashMap<K, V> {
+    public ArrayMap() { super(); }
+    public ArrayMap(int capacity) { super(capacity); }
+    public ArrayMap(ArrayMap<K, V> map) { super(); if (map != null) putAll(map); }
+    public void ensureCapacity(int minimumCapacity) {}
+    public void append(K key, V value) { put(key, value); }
+    public int indexOfKey(Object key) {
+        int i = 0;
+        for (K k : keySet()) {
+            if (Objects.equals(k, key)) return i;
+            i++;
+        }
+        return -1;
+    }
+    public int indexOfValue(Object value) {
+        int i = 0;
+        for (V v : values()) {
+            if (Objects.equals(v, value)) return i;
+            i++;
+        }
+        return -1;
+    }
+    public K keyAt(int index) {
+        if (index < 0 || index >= size()) throw new ArrayIndexOutOfBoundsException(index);
+        int i = 0;
+        for (K k : keySet()) {
+            if (i == index) return k;
+            i++;
+        }
+        throw new ArrayIndexOutOfBoundsException(index);
+    }
+    public V valueAt(int index) {
+        if (index < 0 || index >= size()) throw new ArrayIndexOutOfBoundsException(index);
+        int i = 0;
+        for (V v : values()) {
+            if (i == index) return v;
+            i++;
+        }
+        throw new ArrayIndexOutOfBoundsException(index);
+    }
+    public V setValueAt(int index, V value) { K k = keyAt(index); return put(k, value); }
+    public V removeAt(int index) { K k = keyAt(index); return remove(k); }
+    public boolean containsAll(Collection<?> collection) {
+        for (Object o : collection) if (!containsKey(o)) return false;
+        return true;
+    }
+    public boolean removeAll(Collection<?> collection) {
+        boolean changed = false;
+        for (Object o : collection) if (containsKey(o)) { remove(o); changed = true; }
+        return changed;
+    }
+    public boolean retainAll(Collection<?> collection) {
+        boolean changed = false;
+        for (K k : new ArrayList<K>(keySet())) {
+            if (!collection.contains(k)) { remove(k); changed = true; }
+        }
+        return changed;
+    }
+}
+""")
+
+add("j$/util/LongSparseArray.java", """
+package j$.util;
+import java.util.Arrays;
+public class LongSparseArray<E> implements Cloneable {
+    private long[] mKeys;
+    private Object[] mValues;
+    private int mSize;
+    public LongSparseArray() { this(10); }
+    public LongSparseArray(int initialCapacity) {
+        int cap = initialCapacity <= 0 ? 4 : initialCapacity;
+        mKeys = new long[cap];
+        mValues = new Object[cap];
+        mSize = 0;
+    }
+    @SuppressWarnings("unchecked")
+    @Override public LongSparseArray<E> clone() {
+        try {
+            LongSparseArray<E> c = (LongSparseArray<E>) super.clone();
+            c.mKeys = mKeys.clone();
+            c.mValues = mValues.clone();
+            return c;
+        } catch (CloneNotSupportedException e) { return new LongSparseArray<E>(); }
+    }
+    public E get(long key) { return get(key, null); }
+    @SuppressWarnings("unchecked")
+    public E get(long key, E defaultValue) {
+        int i = Arrays.binarySearch(mKeys, 0, mSize, key);
+        return i < 0 ? defaultValue : (E) mValues[i];
+    }
+    public void delete(long key) { remove(key); }
+    public void remove(long key) {
+        int i = Arrays.binarySearch(mKeys, 0, mSize, key);
+        if (i >= 0) removeAt(i);
+    }
+    public void removeAt(int index) {
+        if (index < 0 || index >= mSize) return;
+        System.arraycopy(mKeys, index + 1, mKeys, index, mSize - index - 1);
+        System.arraycopy(mValues, index + 1, mValues, index, mSize - index - 1);
+        mValues[--mSize] = null;
+    }
+    public void put(long key, E value) {
+        int i = Arrays.binarySearch(mKeys, 0, mSize, key);
+        if (i >= 0) { mValues[i] = value; return; }
+        i = ~i;
+        if (mSize >= mKeys.length) {
+            int n = Math.max(mSize + 1, mKeys.length * 2);
+            mKeys = Arrays.copyOf(mKeys, n);
+            mValues = Arrays.copyOf(mValues, n);
+        }
+        if (mSize - i > 0) {
+            System.arraycopy(mKeys, i, mKeys, i + 1, mSize - i);
+            System.arraycopy(mValues, i, mValues, i + 1, mSize - i);
+        }
+        mKeys[i] = key;
+        mValues[i] = value;
+        mSize++;
+    }
+    public void append(long key, E value) { put(key, value); }
+    public int size() { return mSize; }
+    public long keyAt(int index) { return mKeys[index]; }
+    @SuppressWarnings("unchecked")
+    public E valueAt(int index) { return (E) mValues[index]; }
+    public void setValueAt(int index, E value) { mValues[index] = value; }
+    public int indexOfKey(long key) { return Arrays.binarySearch(mKeys, 0, mSize, key); }
+    public int indexOfValue(E value) {
+        for (int i = 0; i < mSize; i++) if (mValues[i] == value) return i;
+        return -1;
+    }
+    public void clear() { Arrays.fill(mValues, 0, mSize, null); mSize = 0; }
+}
+""")
+
+add("j$/util/SparseLongArray.java", """
+package j$.util;
+import java.util.Arrays;
+public class SparseLongArray implements Cloneable {
+    private int[] mKeys;
+    private long[] mValues;
+    private int mSize;
+    public SparseLongArray() { this(10); }
+    public SparseLongArray(int initialCapacity) {
+        int cap = initialCapacity <= 0 ? 4 : initialCapacity;
+        mKeys = new int[cap];
+        mValues = new long[cap];
+        mSize = 0;
+    }
+    @Override public SparseLongArray clone() {
+        try {
+            SparseLongArray c = (SparseLongArray) super.clone();
+            c.mKeys = mKeys.clone();
+            c.mValues = mValues.clone();
+            return c;
+        } catch (CloneNotSupportedException e) { return new SparseLongArray(); }
+    }
+    public long get(int key) { return get(key, 0L); }
+    public long get(int key, long defaultValue) {
+        int i = Arrays.binarySearch(mKeys, 0, mSize, key);
+        return i < 0 ? defaultValue : mValues[i];
+    }
+    public void delete(int key) {
+        int i = Arrays.binarySearch(mKeys, 0, mSize, key);
+        if (i >= 0) removeAt(i);
+    }
+    public void removeAt(int index) {
+        if (index < 0 || index >= mSize) return;
+        System.arraycopy(mKeys, index + 1, mKeys, index, mSize - index - 1);
+        System.arraycopy(mValues, index + 1, mValues, index, mSize - index - 1);
+        mSize--;
+    }
+    public void put(int key, long value) {
+        int i = Arrays.binarySearch(mKeys, 0, mSize, key);
+        if (i >= 0) { mValues[i] = value; return; }
+        i = ~i;
+        if (mSize >= mKeys.length) {
+            int n = Math.max(mSize + 1, mKeys.length * 2);
+            mKeys = Arrays.copyOf(mKeys, n);
+            mValues = Arrays.copyOf(mValues, n);
+        }
+        if (mSize - i > 0) {
+            System.arraycopy(mKeys, i, mKeys, i + 1, mSize - i);
+            System.arraycopy(mValues, i, mValues, i + 1, mSize - i);
+        }
+        mKeys[i] = key;
+        mValues[i] = value;
+        mSize++;
+    }
+    public void append(int key, long value) { put(key, value); }
+    public int size() { return mSize; }
+    public int keyAt(int index) { return mKeys[index]; }
+    public long valueAt(int index) { return mValues[index]; }
+    public int indexOfKey(int key) { return Arrays.binarySearch(mKeys, 0, mSize, key); }
+    public int indexOfValue(long value) {
+        for (int i = 0; i < mSize; i++) if (mValues[i] == value) return i;
+        return -1;
+    }
+    public void clear() { mSize = 0; }
+}
+""")
+
+add("j$/util/AtomicFile.java", """
+package j$.util;
+import java.io.*;
+public class AtomicFile {
+    private final File mBaseName;
+    private final File mBackupName;
+    public AtomicFile(File baseName) {
+        mBaseName = baseName;
+        mBackupName = new File(baseName.getPath() + ".bak");
+    }
+    public File getBaseFile() { return mBaseName; }
+    public void delete() { mBaseName.delete(); mBackupName.delete(); }
+    public FileOutputStream startWrite() throws IOException {
+        if (mBaseName.exists()) {
+            if (!mBackupName.exists()) mBaseName.renameTo(mBackupName);
+            else mBaseName.delete();
+        }
+        File parent = mBaseName.getParentFile();
+        if (parent != null && !parent.exists()) parent.mkdirs();
+        return new FileOutputStream(mBaseName);
+    }
+    public void finishWrite(FileOutputStream str) {
+        if (str != null) {
+            try { str.getFD().sync(); } catch (IOException ignored) {}
+            try { str.close(); } catch (IOException ignored) {}
+            mBackupName.delete();
+        }
+    }
+    public void failWrite(FileOutputStream str) {
+        if (str != null) {
+            try { str.close(); } catch (IOException ignored) {}
+            mBaseName.delete();
+            mBackupName.renameTo(mBaseName);
+        }
+    }
+    public FileInputStream openRead() throws FileNotFoundException {
+        if (mBackupName.exists()) {
+            mBaseName.delete();
+            mBackupName.renameTo(mBaseName);
+        }
+        return new FileInputStream(mBaseName);
+    }
+    public byte[] readFully() throws IOException {
+        FileInputStream stream = openRead();
+        try {
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int r;
+            while ((r = stream.read(buf)) != -1) baos.write(buf, 0, r);
+            return baos.toByteArray();
+        } finally {
+            stream.close();
+        }
+    }
+}
+""")
+
+# =========================================================================
+# 4. Core ICS Graphics / Display / Settings / TLS Shims (Choreographer, DisplayManager, Settings$Global, X509TrustManagerExtensions)
+# =========================================================================
+add("j$/view/Choreographer.java", """
+package j$.view;
+import android.os.Handler;
+import android.os.Looper;
+import java.util.HashMap;
+import java.util.Map;
+public final class Choreographer {
+    public interface FrameCallback {
+        void doFrame(long frameTimeNanos);
+    }
+    private static final ThreadLocal<Choreographer> sThreadInstance = new ThreadLocal<Choreographer>() {
+        @Override protected Choreographer initialValue() {
+            Looper l = Looper.myLooper();
+            if (l == null) l = Looper.getMainLooper();
+            return new Choreographer(l);
+        }
+    };
+    private final Handler mHandler;
+    private final Map<FrameCallback, Runnable> mCallbacks = new HashMap<FrameCallback, Runnable>();
+    private Choreographer(Looper looper) { mHandler = new Handler(looper); }
+    public static Choreographer getInstance() { return sThreadInstance.get(); }
+    public void postFrameCallback(final FrameCallback callback) { postFrameCallbackDelayed(callback, 0L); }
+    public void postFrameCallbackDelayed(final FrameCallback callback, long delayMillis) {
+        if (callback == null) return;
+        removeFrameCallback(callback);
+        Runnable r = new Runnable() {
+            @Override public void run() {
+                synchronized (mCallbacks) { mCallbacks.remove(callback); }
+                callback.doFrame(System.nanoTime());
+            }
+        };
+        synchronized (mCallbacks) { mCallbacks.put(callback, r); }
+        mHandler.postDelayed(r, delayMillis <= 0 ? 16L : delayMillis);
+    }
+    public void removeFrameCallback(FrameCallback callback) {
+        if (callback == null) return;
+        Runnable r;
+        synchronized (mCallbacks) { r = mCallbacks.remove(callback); }
+        if (r != null) mHandler.removeCallbacks(r);
+    }
+}
+""")
+
+add("j$/hardware/display/DisplayManager.java", """
+package j$.hardware.display;
+import android.content.Context;
+import android.os.Handler;
+import android.view.Display;
+import android.view.WindowManager;
+public final class DisplayManager {
+    public interface DisplayListener {
+        void onDisplayAdded(int displayId);
+        void onDisplayRemoved(int displayId);
+        void onDisplayChanged(int displayId);
+    }
+    private final Context mContext;
+    public DisplayManager(Context ctx) { mContext = ctx != null ? ctx.getApplicationContext() : null; }
+    public Display getDisplay(int displayId) {
+        if (mContext == null) return null;
+        WindowManager wm = (WindowManager) mContext.getSystemService(Context.WINDOW_SERVICE);
+        return wm != null ? wm.getDefaultDisplay() : null;
+    }
+    public Display[] getDisplays() {
+        Display d = getDisplay(Display.DEFAULT_DISPLAY);
+        return d != null ? new Display[]{d} : new Display[0];
+    }
+    public Display[] getDisplays(String category) { return getDisplays(); }
+    public void registerDisplayListener(DisplayListener listener, Handler handler) {}
+    public void unregisterDisplayListener(DisplayListener listener) {}
+}
+""")
+
+add("j$/provider/SettingsGlobal.java", """
+package j$.provider;
+import android.content.ContentResolver;
+import android.net.Uri;
+import android.provider.Settings;
+public final class SettingsGlobal {
+    public static final String ADB_ENABLED = "adb_enabled";
+    public static final String AIRPLANE_MODE_ON = "airplane_mode_on";
+    public static final String ANIMATOR_DURATION_SCALE = "animator_duration_scale";
+    public static final String AUTO_TIME = "auto_time";
+    public static final String AUTO_TIME_ZONE = "auto_time_zone";
+    public static final String DATA_ROAMING = "data_roaming";
+    public static final String DEVELOPMENT_SETTINGS_ENABLED = "development_settings_enabled";
+    public static final String DEVICE_NAME = "device_name";
+    public static final String DEVICE_PROVISIONED = "device_provisioned";
+    public static final String HTTP_PROXY = "http_proxy";
+    public static final String STAY_ON_WHILE_PLUGGED_IN = "stay_on_while_plugged_in";
+    public static final String TRANSITION_ANIMATION_SCALE = "transition_animation_scale";
+    public static final String WINDOW_ANIMATION_SCALE = "window_animation_scale";
+    public static String getString(ContentResolver cr, String name) {
+        if (cr == null || name == null) return null;
+        String v = Settings.System.getString(cr, name);
+        return v != null ? v : Settings.Secure.getString(cr, name);
+    }
+    public static int getInt(ContentResolver cr, String name, int def) {
+        if (cr == null || name == null) return def;
+        try { return Settings.System.getInt(cr, name); } catch (Throwable ignored) {}
+        try { return Settings.Secure.getInt(cr, name); } catch (Throwable ignored) {}
+        return def;
+    }
+    public static int getInt(ContentResolver cr, String name) throws Settings.SettingNotFoundException {
+        try { return Settings.System.getInt(cr, name); } catch (Settings.SettingNotFoundException e) {
+            return Settings.Secure.getInt(cr, name);
+        }
+    }
+    public static long getLong(ContentResolver cr, String name, long def) {
+        if (cr == null || name == null) return def;
+        try { return Settings.System.getLong(cr, name); } catch (Throwable ignored) {}
+        try { return Settings.Secure.getLong(cr, name); } catch (Throwable ignored) {}
+        return def;
+    }
+    public static float getFloat(ContentResolver cr, String name, float def) {
+        if (cr == null || name == null) return def;
+        try { return Settings.System.getFloat(cr, name); } catch (Throwable ignored) {}
+        try { return Settings.Secure.getFloat(cr, name); } catch (Throwable ignored) {}
+        return def;
+    }
+    public static Uri getUriFor(String name) { return Settings.System.getUriFor(name); }
+    public static boolean putInt(ContentResolver cr, String name, int value) {
+        try { return Settings.System.putInt(cr, name, value); } catch (Throwable t) { return false; }
+    }
+    public static boolean putString(ContentResolver cr, String name, String value) {
+        try { return Settings.System.putString(cr, name, value); } catch (Throwable t) { return false; }
+    }
+}
+""")
+
+add("j$/net/http/X509TrustManagerExtensions.java", """
+package j$.net.http;
+import java.security.cert.CertificateException;
+import java.security.cert.X509Certificate;
+import java.util.Arrays;
+import java.util.List;
+import javax.net.ssl.X509TrustManager;
+public class X509TrustManagerExtensions {
+    private final X509TrustManager mTm;
+    public X509TrustManagerExtensions(X509TrustManager tm) { mTm = tm; }
+    public List<X509Certificate> checkServerTrusted(X509Certificate[] chain, String authType, String host)
+            throws CertificateException {
+        if (mTm != null) mTm.checkServerTrusted(chain, authType);
+        return chain != null ? Arrays.asList(chain) : java.util.Collections.<X509Certificate>emptyList();
+    }
+    public List<X509Certificate> checkServerTrusted(X509Certificate[] chain, byte[] ocsp, byte[] sct, String authType, String host)
+            throws CertificateException {
+        return checkServerTrusted(chain, authType, host);
+    }
+    public boolean isUserAddedCertificate(X509Certificate cert) { return false; }
+    public boolean isSameTrustConfiguration(String hostname1, String hostname2) { return true; }
+}
+""")
+
+# =========================================================================
+# 5. IcsMediaConfig (Settings Toggles + ICS Performance Flags + Dual-Mode HW Video + 720p Render Scale)
+# =========================================================================
+add("j$/media/IcsMediaConfig.java", """
+package j$.media;
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.graphics.Matrix;
+import android.graphics.Point;
+import android.graphics.Rect;
+import android.os.Build;
+import android.util.DisplayMetrics;
+import android.view.Display;
+import android.view.MotionEvent;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.widget.Toast;
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
+import java.util.ArrayList;
+import java.util.Locale;
+import java.util.WeakHashMap;
+
+public final class IcsMediaConfig {
+    private static final String PREFS_NAME = "ics_port_prefs";
+    private static final String KEY_HW_VIDEO = "hw_video_codec";
+    private static final String KEY_RENDER_720P = "render_720p_mode";
+    private static final int TARGET_SHORT_SIDE = 720;
+
+    private static volatile Context sAppContext;
+    private static volatile boolean sRenderInitDone = false;
+    private static volatile boolean sRenderScaleActive = false;
+    private static volatile float sRenderScale = 1.0f;
+    private static volatile float sRenderInvScale = 1.0f;
+    private static volatile int sRealShortSide = 0;
+    private static volatile int sRealLongSide = 0;
+    private static final Matrix sScaleMatrix = new Matrix();
+    private static final WeakHashMap<SurfaceHolder, int[]> sSurfaceStates = new WeakHashMap<SurfaceHolder, int[]>();
+
+    private static native void nativeInitIcsX86();
+
+    public static void init(Context ctx) {
+        if (ctx != null && sAppContext == null) {
+            sAppContext = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
+            // Preload libEG_.so so dlopen("libEG_.so") in libmonochrome.so resolves immediately on API 14-23
+            try { System.loadLibrary("EG_"); } catch (Throwable ignored) {}
+            // Only needed on Android 4.0-4.4 Dalvik x86 (ART on 5.0+ uses libsigchain SIGSEGV for NPEs & aligns stack to 16B)
+            if (Build.VERSION.SDK_INT < 21) {
+                try { nativeInitIcsX86(); } catch (Throwable ignored) {}
+            }
+        }
+        if (!sRenderInitDone && sAppContext != null) {
+            initRenderScale(sAppContext);
+        }
+    }
+
+    /**
+     * On Android 4.0-4.4 (API < 21) tablets (sw600dp+), clamp Configuration.smallestScreenWidthDp
+     * to 599 so Chrome loads Phone UI (ToolbarPhone) instead of layout-sw600dp / values-sw600dp
+     * (ToolbarTablet + Compositor TabStripSceneLayer), preventing both 720p tab-strip stretching
+     * and ToolbarTablet left-side Home/Back button doubling.
+     */
+    public static void forcePhoneUiOnPreLollipop(Context ctx) {
+        if (ctx == null || Build.VERSION.SDK_INT >= 21) return;
+        try {
+            android.content.res.Resources res = ctx.getResources();
+            if (res == null) return;
+            android.content.res.Configuration cfg = res.getConfiguration();
+            if (cfg != null && cfg.smallestScreenWidthDp >= 600) {
+                android.content.res.Configuration nc = new android.content.res.Configuration(cfg);
+                nc.smallestScreenWidthDp = 599;
+                if (nc.screenWidthDp >= 600) nc.screenWidthDp = 599;
+                res.updateConfiguration(nc, res.getDisplayMetrics());
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    public static void postRequestLayout(final android.view.View v) {
+        if (v == null) return;
+        final Runnable r = new Runnable() {
+            public void run() {
+                try {
+                    if (v instanceof android.view.ViewGroup) {
+                        android.view.ViewGroup vg = (android.view.ViewGroup) v;
+                        int w = vg.getWidth();
+                        int h = vg.getHeight();
+                        if (w > 0 && h > 0) {
+                            for (int i = 0; i < vg.getChildCount(); i++) {
+                                android.view.View c = vg.getChildAt(i);
+                                if (c == null) continue;
+                                String cn = c.getClass().getName();
+                                if (c.getVisibility() == android.view.View.INVISIBLE
+                                        && cn.indexOf("CompositorView") < 0) {
+                                    c.setVisibility(android.view.View.VISIBLE);
+                                }
+                                if (c.getVisibility() == android.view.View.VISIBLE
+                                        && (c.getWidth() == 0 || c.getHeight() == 0)) {
+                                    int ws = android.view.View.MeasureSpec.makeMeasureSpec(w, android.view.View.MeasureSpec.EXACTLY);
+                                    int hs = android.view.View.MeasureSpec.makeMeasureSpec(h, android.view.View.MeasureSpec.EXACTLY);
+                                    c.measure(ws, hs);
+                                    c.layout(0, 0, w, h);
+                                }
+                            }
+                        }
+                    }
+                    v.requestLayout();
+                    v.invalidate();
+                } catch (Throwable ignored) {}
+            }
+        };
+        try {
+            v.post(r);
+            v.postDelayed(r, 120L);
+            v.postDelayed(r, 350L);
+        } catch (Throwable ignored) {}
+    }
+
+    private static synchronized void initRenderScale(Context ctx) {
+        if (sRenderInitDone) return;
+        sRenderInitDone = true;
+        int w = 0, h = 0;
+        try {
+            WindowManager wm = (WindowManager) ctx.getSystemService(Context.WINDOW_SERVICE);
+            if (wm != null) {
+                Display d = wm.getDefaultDisplay();
+                if (d != null) {
+                    Point pt = new Point();
+                    boolean gotReal = false;
+                    if (Build.VERSION.SDK_INT >= 17) {
+                        try {
+                            Method mReal = Display.class.getMethod("getRealSize", Point.class);
+                            mReal.invoke(d, pt);
+                            if (pt.x > 0 && pt.y > 0) gotReal = true;
+                        } catch (Throwable ignored) {}
+                    }
+                    if (!gotReal) {
+                        j$.AndroidIcsCompat.getRealSize(d, pt);
+                    }
+                    if (pt.x > 0 && pt.y > 0) {
+                        w = pt.x;
+                        h = pt.y;
+                    } else {
+                        DisplayMetrics dm = new DisplayMetrics();
+                        d.getMetrics(dm);
+                        w = dm.widthPixels;
+                        h = dm.heightPixels;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        if (w <= 0 || h <= 0) {
+            try {
+                DisplayMetrics rdm = ctx.getResources().getDisplayMetrics();
+                if (rdm != null) {
+                    w = rdm.widthPixels;
+                    h = rdm.heightPixels;
+                }
+            } catch (Throwable ignored) {}
+        }
+        int shortSide = Math.min(w, h);
+        int longSide = Math.max(w, h);
+        sRealShortSide = shortSide;
+        sRealLongSide = longSide;
+        boolean prefEnabled = isRender720pPrefEnabled();
+        if (prefEnabled && shortSide > TARGET_SHORT_SIDE) {
+            float scale = (float) TARGET_SHORT_SIDE / (float) shortSide;
+            sRenderScale = scale;
+            sRenderInvScale = (float) shortSide / (float) TARGET_SHORT_SIDE;
+            sScaleMatrix.reset();
+            sScaleMatrix.setScale(scale, scale);
+            sRenderScaleActive = true;
+            android.util.Log.i("IcsMediaConfig",
+                "720p lightweight render ACTIVE: real=" + shortSide + "x" + longSide
+                + " -> scaled=" + scaleEvenDim(shortSide) + "x" + scaleEvenDim(longSide)
+                + " (scale=" + scale + ")");
+        } else {
+            sRenderScale = 1.0f;
+            sRenderInvScale = 1.0f;
+            sScaleMatrix.reset();
+            sRenderScaleActive = false;
+            android.util.Log.i("IcsMediaConfig",
+                "Native render resolution: real=" + shortSide + "x" + longSide
+                + " (pref720p=" + prefEnabled + ")");
+        }
+    }
+
+    public static boolean isRender720pPrefEnabled() {
+        Context ctx = sAppContext;
+        if (ctx == null) return true;
+        try {
+            SharedPreferences sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            return sp.getBoolean(KEY_RENDER_720P, true);
+        } catch (Throwable t) {
+            return true;
+        }
+    }
+
+    public static void setRender720pPrefEnabled(Context ctx, boolean enabled) {
+        if (ctx != null) init(ctx);
+        Context c = sAppContext;
+        if (c == null) return;
+        try {
+            c.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+             .edit().putBoolean(KEY_RENDER_720P, enabled).commit();
+        } catch (Throwable ignored) {}
+    }
+
+    public static boolean isRenderScaleActive() {
+        return sRenderScaleActive;
+    }
+
+    public static float getRenderScale() {
+        return sRenderScale;
+    }
+
+    public static float getRenderInvScale() {
+        return sRenderInvScale;
+    }
+
+    public static int scalePx(int v) {
+        if (!sRenderScaleActive || v == 0) return v;
+        return Math.round(v * sRenderScale);
+    }
+
+    public static int scaleDim(int v) {
+        if (!sRenderScaleActive || v <= 0) return v;
+        int r = Math.round(v * sRenderScale);
+        return r < 1 ? 1 : r;
+    }
+
+    public static int scaleEvenDim(int v) {
+        if (!sRenderScaleActive || v <= 0) return v;
+        int r = Math.round(v * sRenderScale);
+        if (r < 2) return 2;
+        return (r + 1) & ~1;
+    }
+
+    public static float scalePxF(float v) {
+        if (!sRenderScaleActive || v == 0.0f) return v;
+        return v * sRenderScale;
+    }
+
+    public static int unscalePx(int v) {
+        if (!sRenderScaleActive || v == 0) return v;
+        return Math.round(v * sRenderInvScale);
+    }
+
+    public static float unscalePxF(float v) {
+        if (!sRenderScaleActive || v == 0.0f) return v;
+        return v * sRenderInvScale;
+    }
+
+    public static void scaleBounds(int[] arr) {
+        if (!sRenderScaleActive || arr == null) return;
+        for (int i = 0; i < arr.length; i++) {
+            if (arr[i] != 0) arr[i] = Math.round(arr[i] * sRenderScale);
+        }
+    }
+
+    public static void scaleRect(Rect r) {
+        if (!sRenderScaleActive || r == null) return;
+        r.left = Math.round(r.left * sRenderScale);
+        r.top = Math.round(r.top * sRenderScale);
+        r.right = Math.round(r.right * sRenderScale);
+        r.bottom = Math.round(r.bottom * sRenderScale);
+    }
+
+    public static Rect scaleRectCopy(Rect r) {
+        if (!sRenderScaleActive || r == null) return r;
+        return new Rect(
+            Math.round(r.left * sRenderScale),
+            Math.round(r.top * sRenderScale),
+            Math.round(r.right * sRenderScale),
+            Math.round(r.bottom * sRenderScale)
+        );
+    }
+
+    public static boolean needsEventTransform(float offsetY) {
+        return offsetY != 0.0f || sRenderScaleActive;
+    }
+
+    public static MotionEvent transformMotionEvent(MotionEvent src, float offsetY) {
+        if (src == null) return null;
+        if (offsetY == 0.0f && !sRenderScaleActive) return src;
+        MotionEvent copy = MotionEvent.obtain(src);
+        if (offsetY != 0.0f) {
+            copy.offsetLocation(0.0f, offsetY);
+        }
+        if (sRenderScaleActive) {
+            try {
+                copy.transform(sScaleMatrix);
+            } catch (Throwable ignored) {}
+        }
+        return copy;
+    }
+
+    public static void applyFixedSurfaceSizeForParent(SurfaceView sv, ViewGroup parent) {
+        if (!sRenderScaleActive || sv == null || parent == null) return;
+        int w = parent.getWidth();
+        int h = parent.getHeight();
+        if (w <= 0 || h <= 0) {
+            w = parent.getMeasuredWidth();
+            h = parent.getMeasuredHeight();
+        }
+        if (w > 0 && h > 0) {
+            applyFixedSurfaceSize(sv, w, h);
+        }
+    }
+
+    public static void applyFixedSurfaceSize(SurfaceView sv, int viewW, int viewH) {
+        if (!sRenderScaleActive || sv == null || viewW <= 0 || viewH <= 0) return;
+        SurfaceHolder holder = sv.getHolder();
+        if (holder == null) return;
+        int sw = scaleEvenDim(viewW);
+        int sh = scaleEvenDim(viewH);
+        synchronized (sSurfaceStates) {
+            int[] st = sSurfaceStates.get(holder);
+            if (st != null && st[0] == sw && st[1] == sh) return;
+            if (st == null) {
+                st = new int[] { sw, sh, 0 };
+                sSurfaceStates.put(holder, st);
+            } else {
+                st[0] = sw;
+                st[1] = sh;
+                st[2] = 0;
+            }
+        }
+        try {
+            holder.setFixedSize(sw, sh);
+        } catch (Throwable ignored) {}
+    }
+
+    public static void syncCompositorSurfaces(ViewGroup compositorView) {
+        if (!sRenderScaleActive || compositorView == null) return;
+        int mw = compositorView.getMeasuredWidth();
+        int mh = compositorView.getMeasuredHeight();
+        if (mw <= 0 || mh <= 0) return;
+        int n = compositorView.getChildCount();
+        for (int i = 0; i < n; i++) {
+            View child = compositorView.getChildAt(i);
+            if (child instanceof SurfaceView) {
+                applyFixedSurfaceSize((SurfaceView) child, mw, mh);
+            }
+        }
+    }
+
+    public static boolean interceptUnscaledSurfaceChanged(SurfaceHolder holder, ViewGroup parent, int surfW, int surfH) {
+        if (!sRenderScaleActive || holder == null || surfW <= 0 || surfH <= 0) return false;
+        int expW, expH;
+        int pw = parent != null ? parent.getWidth() : 0;
+        int ph = parent != null ? parent.getHeight() : 0;
+        if (pw > 0 && ph > 0) {
+            expW = scaleEvenDim(pw);
+            expH = scaleEvenDim(ph);
+        } else {
+            if (Math.min(surfW, surfH) <= TARGET_SHORT_SIDE + 20) return false;
+            expW = scaleEvenDim(surfW);
+            expH = scaleEvenDim(surfH);
+        }
+        if (Math.abs(surfW - expW) <= 4 && Math.abs(surfH - expH) <= 4) {
+            synchronized (sSurfaceStates) {
+                int[] st = sSurfaceStates.get(holder);
+                if (st != null) st[2] = 0;
+            }
+            android.util.Log.i("IcsMediaConfig",
+                "Compositor surface active at 720p scaled size: " + surfW + "x" + surfH
+                + " (view=" + pw + "x" + ph + ")");
+            return false;
+        }
+        synchronized (sSurfaceStates) {
+            int[] st = sSurfaceStates.get(holder);
+            if (st == null) {
+                st = new int[] { expW, expH, 1 };
+                sSurfaceStates.put(holder, st);
+            } else {
+                if (st[0] == expW && st[1] == expH) {
+                    if (st[2] >= 2) {
+                        android.util.Log.w("IcsMediaConfig",
+                            "setFixedSize(" + expW + "x" + expH + ") not honored by driver; accepting " + surfW + "x" + surfH);
+                        return false;
+                    }
+                    st[2]++;
+                } else {
+                    st[0] = expW;
+                    st[1] = expH;
+                    st[2] = 1;
+                }
+            }
+        }
+        android.util.Log.i("IcsMediaConfig",
+            "Intercepted unscaled surfaceChanged " + surfW + "x" + surfH
+            + " -> setFixedSize(" + expW + "x" + expH + ")");
+        try {
+            holder.setFixedSize(expW, expH);
+        } catch (Throwable ignored) {
+            return false;
+        }
+        return true;
+    }
+
+    public static boolean isApi16Plus() {
+        return Build.VERSION.SDK_INT >= 16;
+    }
+
+    public static boolean isHwVideoCodecEnabled() {
+        if (Build.VERSION.SDK_INT < 16) return false;
+        Context ctx = sAppContext;
+        if (ctx == null) return true;
+        try {
+            SharedPreferences sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            return sp.getBoolean(KEY_HW_VIDEO, true);
+        } catch (Throwable t) {
+            return true;
+        }
+    }
+
+    public static void setHwVideoCodecEnabled(Context ctx, boolean enabled) {
+        if (ctx != null) init(ctx);
+        Context c = sAppContext;
+        if (c == null) return;
+        try {
+            c.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+             .edit().putBoolean(KEY_HW_VIDEO, enabled).commit();
+        } catch (Throwable ignored) {}
+    }
+
+    public static String[] mergeIcsPerfArgs(String[] orig) {
+        ArrayList<String> list = new ArrayList<String>();
+        if (orig != null) {
+            for (int i = 0; i < orig.length; i++) list.add(orig[i]);
+        } else {
+            list.add("chrome");
+        }
+        boolean hwVideo = isHwVideoCodecEnabled();
+        int cores = 1;
+        try { cores = Runtime.getRuntime().availableProcessors(); } catch (Throwable ignored) {}
+        int rasterThreads = (cores >= 4) ? 2 : 1;
+        boolean lowRam = false;
+        try {
+            if (sAppContext != null) {
+                android.app.ActivityManager am = (android.app.ActivityManager) sAppContext.getSystemService(Context.ACTIVITY_SERVICE);
+                if (am != null) {
+                    // API 5+: <= 64MB heap class = low-RAM (512-768MB) device; 1GB-2GB+ devices have >= 96MB
+                    lowRam = (am.getMemoryClass() <= 64);
+                }
+            }
+        } catch (Throwable ignored) {}
+        String[] extra = new String[] {
+            "--disable-site-isolation-trials",
+            "--disable-back-forward-cache",
+            "--disable-hang-monitor",
+            "--process-per-site",
+            "--renderer-process-limit=1",
+            "--num-raster-threads=" + rasterThreads,
+            "--disable-background-networking",
+            "--disable-client-side-phishing-detection",
+            "--disable-component-update",
+            "--disable-domain-reliability",
+            "--disable-smooth-scrolling",
+            "--disable-gpu-shader-disk-cache",
+            "--disable-vulkan",
+            "--disable-notifications",
+            "--disable-canvas-aa",
+            "--disable-2d-canvas-clip-aa",
+            "--disable-checker-imaging",
+            "--disable-image-animation-resync",
+            "--enable-aggressive-domstorage-flushing",
+            "--disable-speech-api",
+            "--no-pings",
+            "--disable-breakpad",
+            "--disk-cache-size=12582912",
+            "--media-cache-size=8388608",
+            "--disable-features=BackForwardCache,UseWritePixelsYUV,FeedInteractiveRefresh,InterestFeedV2Autoplay,SpareRendererForSitePerProcess,Prerender2,OptimizationHints,OptimizationGuideModelDownloading,OptimizationGuideOnDeviceModel,OptimizationGuideFetching,PageEntitiesPageContentAnnotations,PageContentAnnotations,PaintPreviewShowOnStartup,CommerceHintAndroid,ShoppingList,PriceChangeModule,PriceInsights,TabResumptionModule,SafetyHub,SafetyHubMagicStack,MagicStackAndroid,Fledge,Topics,BrowsingTopics,AttributionReportingCrossAppWeb,BackgroundFetch,SpeculationRulesPrefetchFuture,AutofillServerCommunication,AutofillEnableAccountWalletStorage,LiveCaption,ReadAnything,ReadAloud,ReadAloudPlayback,LensStandalone,LensCameraAssistedSearch,WebFeed,HistoryEmbeddings,Compose,TabOrganization,AuxiliarySearchDonation,ContextualSearch,WebPayments,PrivacySandboxAdsAPIsOverride,MediaRouter,CastMediaRouteProvider,DialMediaRouteProvider"
+                + (isDiscoverEnabled() ? "" : ",InterestFeedV2")
+        };
+        if (lowRam && !list.contains("--js-flags=--optimize-for-size")) {
+            list.add("--js-flags=--optimize-for-size");
+        }
+        for (int i = 0; i < extra.length; i++) {
+            if (!list.contains(extra[i])) list.add(extra[i]);
+        }
+        // On Android 4.0-4.4 (old GLES 2.0 GPUs like Adreno 200/300/320, Mali-400, SGX):
+        // Avoid Skia Ganesh GPU rasterization / 2D canvas stalls/freezes while keeping fast HW compositing.
+        if (Build.VERSION.SDK_INT < 21) {
+            if (!list.contains("--disable-gpu-rasterization")) list.add("--disable-gpu-rasterization");
+            if (!list.contains("--disable-accelerated-2d-canvas")) list.add("--disable-accelerated-2d-canvas");
+            String extFlag = (Build.VERSION.SDK_INT < 18)
+                ? "--disable-gl-extensions=EGL_KHR_surfaceless_context,GL_EXT_texture_rg"
+                : "--disable-gl-extensions=EGL_KHR_surfaceless_context";
+            if (!list.contains(extFlag)) {
+                list.add(extFlag);
+            }
+            if (Build.VERSION.SDK_INT < 18 && !list.contains("--disable-webgl2")) {
+                list.add("--disable-webgl2");
+            }
+        }
+        if (sRenderScaleActive) {
+            String[] lowResGpu = new String[] {
+                "--gpu-rasterization-msaa-sample-count=0",
+                "--default-tile-width=256",
+                "--default-tile-height=256",
+                "--enable-low-res-tiling",
+                "--force-gpu-mem-available-mb=64"
+            };
+            for (int i = 0; i < lowResGpu.length; i++) {
+                if (!list.contains(lowResGpu[i])) list.add(lowResGpu[i]);
+            }
+        }
+        if (!hwVideo) {
+            String[] swOnly = new String[] {
+                "--disable-accelerated-video-decode",
+                "--disable-accelerated-video-encode"
+            };
+            for (int i = 0; i < swOnly.length; i++) {
+                if (!list.contains(swOnly[i])) list.add(swOnly[i]);
+            }
+        }
+        return list.toArray(new String[list.size()]);
+    }
+
+    /**
+     * Inject native Material 3 SwitchPreferences right into Chrome's MainSettings screen:
+     *  1) Hardware Video Decode/Encode (Android 4.1+)
+     *  2) Lightweight 720p Rendering (High-Res Devices -> toggle OFF for native resolution)
+     */
+    public static void attachSettingsToggle(Object fragment, Object prefScreen, final Context ctx) {
+        if (prefScreen == null || ctx == null) return;
+        init(ctx);
+        try {
+            ClassLoader cl = prefScreen.getClass().getClassLoader();
+            Class<?> prefCls = cl.loadClass("androidx.preference.Preference");
+            Class<?> switchCls = cl.loadClass("org.chromium.components.browser_ui.settings.ChromeSwitchPreference");
+            boolean isJa = Locale.getDefault() != null && "ja".equals(Locale.getDefault().getLanguage());
+
+            Method mSetKey = prefCls.getMethod("H", String.class);
+            Method mSetTitle = prefCls.getMethod("O", CharSequence.class);
+            Method mSetSummary = prefCls.getMethod("M", CharSequence.class);
+            Method mSetEnabled = prefCls.getMethod("D", boolean.class);
+            Method mSetChecked = switchCls.getMethod("V", boolean.class);
+            Method mAddPref = prefScreen.getClass().getMethod("V", prefCls);
+            java.lang.reflect.Field fOrder = null;
+            try { fOrder = prefCls.getField("K"); } catch (Throwable ignored) {}
+            java.lang.reflect.Field fListener = null;
+            Class<?> listenerCls = null;
+            try {
+                fListener = prefCls.getField("I");
+                listenerCls = fListener.getType();
+            } catch (Throwable ignored) {}
+
+            // 1) Hardware Video Codec toggle (Android 4.1+)
+            {
+                Object sw = switchCls.getConstructor(Context.class).newInstance(ctx);
+                boolean api16 = isApi16Plus();
+                boolean checked = isHwVideoCodecEnabled();
+                String title = isJa ? "ハードウェア動画デコード/エンコード (Android 4.1+)"
+                                    : "Hardware Video Decode/Encode (Android 4.1+)";
+                String summary = api16
+                    ? (isJa ? "ON: 4.1+ の MediaCodec を使用 / OFF: ソフトウェア再生（変更後は再起動）"
+                            : "ON: Use Android 4.1+ MediaCodec / OFF: Software decode (restart to apply)")
+                    : (isJa ? "Android 4.1 以降で利用可能（4.0 ではソフトウェア再生を使用）"
+                            : "Requires Android 4.1+ (using software decoder on Android 4.0)");
+                mSetKey.invoke(sw, KEY_HW_VIDEO);
+                mSetTitle.invoke(sw, title);
+                mSetSummary.invoke(sw, summary);
+                mSetEnabled.invoke(sw, api16);
+                mSetChecked.invoke(sw, checked);
+                if (fOrder != null) { try { fOrder.setInt(sw, 998); } catch (Throwable ignored) {} }
+                if (fListener != null && listenerCls != null) {
+                    try {
+                        Object proxy = Proxy.newProxyInstance(cl, new Class<?>[] { listenerCls }, new InvocationHandler() {
+                            @Override
+                            public Object invoke(Object p, Method m, Object[] args) {
+                                if (args != null && args.length >= 2 && args[1] instanceof Boolean) {
+                                    onToggleChanged(ctx, ((Boolean) args[1]).booleanValue());
+                                }
+                                return Boolean.TRUE;
+                            }
+                        });
+                        fListener.set(sw, proxy);
+                    } catch (Throwable ignored) {}
+                }
+                mAddPref.invoke(prefScreen, sw);
+                android.util.Log.i("IcsMediaConfig", "Attached HW Video Codec toggle (api16=" + api16 + ", checked=" + checked + ")");
+            }
+
+            // 2) Lightweight 720p Rendering toggle (High-Res Devices -> toggle OFF for native resolution)
+            {
+                Object sw = switchCls.getConstructor(Context.class).newInstance(ctx);
+                boolean isHighRes = sRealShortSide > TARGET_SHORT_SIDE;
+                boolean checked = isHighRes && isRender720pPrefEnabled();
+                int scaledLong = isHighRes ? ((Math.round(sRealLongSide * ((float) TARGET_SHORT_SIDE / (float) sRealShortSide)) + 1) & ~1) : sRealLongSide;
+                String realStr = sRealShortSide > 0 ? (sRealShortSide + "x" + sRealLongSide) : "";
+                String scaledStr = TARGET_SHORT_SIDE + "x" + scaledLong;
+                String title = isJa ? "軽量 720p 描画モード（高解像度端末向け）"
+                                    : "Lightweight 720p Rendering (High-Res Devices)";
+                String summary;
+                if (isHighRes) {
+                    summary = isJa
+                        ? ("ON: " + scaledStr + " (720p) で軽量描画 / OFF: 本来の解像度 (" + realStr + ")（再起動で反映）")
+                        : ("ON: Render at " + scaledStr + " (720p) / OFF: Native (" + realStr + ") (restart to apply)");
+                } else {
+                    summary = isJa
+                        ? ("この端末 (" + realStr + ") は720p以下のため本来の解像度で描画されます")
+                        : ("This device (" + realStr + ") is already <=720p and uses native resolution");
+                }
+                mSetKey.invoke(sw, KEY_RENDER_720P);
+                mSetTitle.invoke(sw, title);
+                mSetSummary.invoke(sw, summary);
+                mSetEnabled.invoke(sw, isHighRes);
+                mSetChecked.invoke(sw, checked);
+                if (fOrder != null) { try { fOrder.setInt(sw, 999); } catch (Throwable ignored) {} }
+                if (fListener != null && listenerCls != null) {
+                    try {
+                        Object proxy = Proxy.newProxyInstance(cl, new Class<?>[] { listenerCls }, new InvocationHandler() {
+                            @Override
+                            public Object invoke(Object p, Method m, Object[] args) {
+                                if (args != null && args.length >= 2 && args[1] instanceof Boolean) {
+                                    onRender720pToggleChanged(ctx, ((Boolean) args[1]).booleanValue());
+                                }
+                                return Boolean.TRUE;
+                            }
+                        });
+                        fListener.set(sw, proxy);
+                    } catch (Throwable ignored) {}
+                }
+                mAddPref.invoke(prefScreen, sw);
+                android.util.Log.i("IcsMediaConfig", "Attached 720p Render toggle (highRes=" + isHighRes + ", checked=" + checked + ", real=" + realStr + ")");
+            }
+            // 3) Discover Feed toggle (default ON, OFF disables InterestFeedV2 for lighter NTP)
+            {
+                Object sw = switchCls.getConstructor(Context.class).newInstance(ctx);
+                boolean checked = isDiscoverEnabled();
+                mSetKey.invoke(sw, "ics_discover_feed");
+                mSetTitle.invoke(sw, isJa ? "Discover フィードを表示" : "Show Discover feed");
+                mSetSummary.invoke(sw, isJa
+                    ? "新しいタブの記事一覧（OFFにすると軽くなります・再起動で反映）"
+                    : "News feed on New Tab Page (turn OFF to save memory; restart to apply)");
+                mSetEnabled.invoke(sw, Boolean.TRUE);
+                mSetChecked.invoke(sw, Boolean.valueOf(checked));
+                if (fOrder != null) { try { fOrder.setInt(sw, 1000); } catch (Throwable ignored) {} }
+                if (fListener != null && listenerCls != null) {
+                    try {
+                        Object proxy = Proxy.newProxyInstance(cl, new Class<?>[] { listenerCls }, new InvocationHandler() {
+                            @Override
+                            public Object invoke(Object p, Method m, Object[] args) {
+                                if (args != null && args.length >= 2 && args[1] instanceof Boolean) {
+                                    onDiscoverToggleChanged(ctx, ((Boolean) args[1]).booleanValue());
+                                }
+                                return Boolean.TRUE;
+                            }
+                        });
+                        fListener.set(sw, proxy);
+                    } catch (Throwable ignored) {}
+                }
+                mAddPref.invoke(prefScreen, sw);
+                android.util.Log.i("IcsMediaConfig", "Attached Discover Feed toggle (checked=" + checked + ")");
+            }
+        } catch (Throwable t) {
+            android.util.Log.w("IcsMediaConfig", "attachSettingsToggle failed", t);
+        }
+    }
+
+    public static boolean isDiscoverEnabled() {
+        try {
+            if (sAppContext == null) return true;
+            return sAppContext.getSharedPreferences(PREFS_NAME, 0).getBoolean("ics_discover_enabled", true);
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    public static void setDiscoverEnabled(Context ctx, boolean enabled) {
+        try {
+            Context c = ctx != null ? ctx.getApplicationContext() : sAppContext;
+            if (c != null) {
+                c.getSharedPreferences(PREFS_NAME, 0).edit().putBoolean("ics_discover_enabled", enabled).commit();
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    public static void onDiscoverToggleChanged(Context ctx, boolean newVal) {
+        setDiscoverEnabled(ctx, newVal);
+        boolean isJa = Locale.getDefault() != null && "ja".equals(Locale.getDefault().getLanguage());
+        String msg = isJa
+            ? (newVal ? "Discover フィードを ON にしました（Chrome 再起動で反映）"
+                      : "Discover フィードを OFF にしました（Chrome 再起動で反映）")
+            : (newVal ? "Discover feed enabled (restart Chrome to apply)"
+                      : "Discover feed disabled (restart Chrome to apply)");
+        try { Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show(); } catch (Throwable ignored) {}
+    }
+
+    public static void onToggleChanged(Context ctx, boolean newVal) {
+        setHwVideoCodecEnabled(ctx, newVal);
+        boolean isJa = Locale.getDefault() != null && "ja".equals(Locale.getDefault().getLanguage());
+        String msg = isJa
+            ? (newVal ? "HW 動画デコード/エンコードを ON にしました（Chrome 再起動で反映）"
+                      : "HW 動画デコード/エンコードを OFF にしました（Chrome 再起動で反映）")
+            : (newVal ? "HW Video Codec enabled (restart Chrome to apply)"
+                      : "HW Video Codec disabled (restart Chrome to apply)");
+        try { Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show(); } catch (Throwable ignored) {}
+    }
+
+    public static void onRender720pToggleChanged(Context ctx, boolean newVal) {
+        setRender720pPrefEnabled(ctx, newVal);
+        boolean isJa = Locale.getDefault() != null && "ja".equals(Locale.getDefault().getLanguage());
+        String msg = isJa
+            ? (newVal ? "軽量 720p 描画モードを ON にしました（Chrome 再起動で反映）"
+                      : "本来の解像度での描画に切り替えました（Chrome 再起動で反映）")
+            : (newVal ? "Lightweight 720p rendering enabled (restart Chrome to apply)"
+                      : "Native resolution rendering enabled (restart Chrome to apply)");
+        try { Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show(); } catch (Throwable ignored) {}
+    }
+}
+""")
+
+# =========================================================================
+# 5b. IcsScaledSurfaceView (keeps full-screen View bounds while SurfaceHolder.setFixedSize renders at 720p!)
+# =========================================================================
+add("j$/media/IcsScaledSurfaceView.java", """
+package j$.media;
+import android.content.Context;
+import android.view.SurfaceView;
+
+public class IcsScaledSurfaceView extends SurfaceView {
+    public IcsScaledSurfaceView(Context context) {
+        super(context);
+    }
+
+    @Override
+    protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+        if (IcsMediaConfig.isRenderScaleActive()) {
+            setMeasuredDimension(
+                getDefaultSize(0, widthMeasureSpec),
+                getDefaultSize(0, heightMeasureSpec)
+            );
+        } else {
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+        }
+    }
+}
+""")
+
+# =========================================================================
+# 6. Dual-Mode j$.media.MediaCodec / MediaFormat / MediaCodecInfo / MediaCodecList / MediaCrypto
+#    (Returns 0 codecs on Android 4.0 API 14-15 -> clean SW fallback;
+#     Delegates to real android.media.* via reflection on Android 4.1+ when toggle is ON!)
+# =========================================================================
+add("j$/media/MediaCryptoException.java", """
+package j$.media;
+public final class MediaCryptoException extends Exception {
+    public MediaCryptoException(String detailMessage) { super(detailMessage); }
+}
+""")
+
+add("j$/media/MediaCrypto.java", """
+package j$.media;
+import java.util.UUID;
+public final class MediaCrypto {
+    public final Object mReal;
+    public MediaCrypto(UUID uuid, byte[] initData) throws MediaCryptoException {
+        Object r = null;
+        if (IcsMediaConfig.isHwVideoCodecEnabled()) {
+            try {
+                Class<?> c = Class.forName("android.media.MediaCrypto");
+                r = c.getConstructor(UUID.class, byte[].class).newInstance(uuid, initData);
+            } catch (Throwable t) {
+                throw new MediaCryptoException(t.toString());
+            }
+        } else {
+            throw new MediaCryptoException("MediaCrypto unavailable");
+        }
+        mReal = r;
+    }
+    public static boolean isCryptoSchemeSupported(UUID uuid) {
+        if (!IcsMediaConfig.isHwVideoCodecEnabled()) return false;
+        try {
+            return (Boolean) Class.forName("android.media.MediaCrypto")
+                .getMethod("isCryptoSchemeSupported", UUID.class).invoke(null, uuid);
+        } catch (Throwable t) { return false; }
+    }
+    public boolean requiresSecureDecoderComponent(String mime) {
+        if (mReal == null) return false;
+        try {
+            return (Boolean) mReal.getClass().getMethod("requiresSecureDecoderComponent", String.class).invoke(mReal, mime);
+        } catch (Throwable t) { return false; }
+    }
+    public void setMediaDrmSession(byte[] sessionId) {}
+    public void release() {
+        if (mReal != null) {
+            try { mReal.getClass().getMethod("release").invoke(mReal); } catch (Throwable ignored) {}
+        }
+    }
+}
+""")
+
+add("j$/media/MediaFormat.java", """
+package j$.media;
+import java.nio.ByteBuffer;
+import java.util.HashMap;
+import java.util.Map;
+public final class MediaFormat {
+    public static final String KEY_MIME = "mime";
+    public static final String KEY_WIDTH = "width";
+    public static final String KEY_HEIGHT = "height";
+    public static final String KEY_MAX_WIDTH = "max-width";
+    public static final String KEY_MAX_HEIGHT = "max-height";
+    public static final String KEY_MAX_INPUT_SIZE = "max-input-size";
+    public static final String KEY_BIT_RATE = "bitrate";
+    public static final String KEY_COLOR_FORMAT = "color-format";
+    public static final String KEY_FRAME_RATE = "frame-rate";
+    public static final String KEY_I_FRAME_INTERVAL = "i-frame-interval";
+    public static final String KEY_SAMPLE_RATE = "sample-rate";
+    public static final String KEY_CHANNEL_COUNT = "channel-count";
+    public static final String KEY_IS_ADTS = "is-adts";
+    public static final String KEY_DURATION = "durationUs";
+    public final Object mReal;
+    private final Map<String, Object> mMap = new HashMap<String, Object>();
+
+    public MediaFormat() {
+        Object r = null;
+        if (IcsMediaConfig.isApi16Plus()) {
+            try { r = Class.forName("android.media.MediaFormat").newInstance(); } catch (Throwable ignored) {}
+        }
+        mReal = r;
+    }
+    public MediaFormat(Object real) { mReal = real; }
+    public static MediaFormat createVideoFormat(String mime, int width, int height) {
+        if (IcsMediaConfig.isApi16Plus()) {
+            try {
+                Object r = Class.forName("android.media.MediaFormat")
+                    .getMethod("createVideoFormat", String.class, int.class, int.class).invoke(null, mime, width, height);
+                return new MediaFormat(r);
+            } catch (Throwable ignored) {}
+        }
+        MediaFormat f = new MediaFormat();
+        f.setString(KEY_MIME, mime); f.setInteger(KEY_WIDTH, width); f.setInteger(KEY_HEIGHT, height);
+        return f;
+    }
+    public static MediaFormat createAudioFormat(String mime, int sampleRate, int channelCount) {
+        if (IcsMediaConfig.isApi16Plus()) {
+            try {
+                Object r = Class.forName("android.media.MediaFormat")
+                    .getMethod("createAudioFormat", String.class, int.class, int.class).invoke(null, mime, sampleRate, channelCount);
+                return new MediaFormat(r);
+            } catch (Throwable ignored) {}
+        }
+        MediaFormat f = new MediaFormat();
+        f.setString(KEY_MIME, mime); f.setInteger(KEY_SAMPLE_RATE, sampleRate); f.setInteger(KEY_CHANNEL_COUNT, channelCount);
+        return f;
+    }
+    public boolean containsKey(String name) {
+        if (mReal != null) {
+            try { return (Boolean) mReal.getClass().getMethod("containsKey", String.class).invoke(mReal, name); } catch (Throwable ignored) {}
+        }
+        return mMap.containsKey(name);
+    }
+    public int getInteger(String name) {
+        if (mReal != null) {
+            try { return (Integer) mReal.getClass().getMethod("getInteger", String.class).invoke(mReal, name); } catch (Throwable ignored) {}
+        }
+        Object v = mMap.get(name); return v instanceof Number ? ((Number) v).intValue() : 0;
+    }
+    public long getLong(String name) {
+        if (mReal != null) {
+            try { return (Long) mReal.getClass().getMethod("getLong", String.class).invoke(mReal, name); } catch (Throwable ignored) {}
+        }
+        Object v = mMap.get(name); return v instanceof Number ? ((Number) v).longValue() : 0L;
+    }
+    public float getFloat(String name) {
+        if (mReal != null) {
+            try { return (Float) mReal.getClass().getMethod("getFloat", String.class).invoke(mReal, name); } catch (Throwable ignored) {}
+        }
+        Object v = mMap.get(name); return v instanceof Number ? ((Number) v).floatValue() : 0f;
+    }
+    public String getString(String name) {
+        if (mReal != null) {
+            try { return (String) mReal.getClass().getMethod("getString", String.class).invoke(mReal, name); } catch (Throwable ignored) {}
+        }
+        Object v = mMap.get(name); return v instanceof String ? (String) v : null;
+    }
+    public ByteBuffer getByteBuffer(String name) {
+        if (mReal != null) {
+            try { return (ByteBuffer) mReal.getClass().getMethod("getByteBuffer", String.class).invoke(mReal, name); } catch (Throwable ignored) {}
+        }
+        Object v = mMap.get(name); return v instanceof ByteBuffer ? (ByteBuffer) v : null;
+    }
+    public void setInteger(String name, int value) {
+        mMap.put(name, value);
+        if (mReal != null) {
+            try { mReal.getClass().getMethod("setInteger", String.class, int.class).invoke(mReal, name, value); } catch (Throwable ignored) {}
+        }
+    }
+    public void setLong(String name, long value) {
+        mMap.put(name, value);
+        if (mReal != null) {
+            try { mReal.getClass().getMethod("setLong", String.class, long.class).invoke(mReal, name, value); } catch (Throwable ignored) {}
+        }
+    }
+    public void setFloat(String name, float value) {
+        mMap.put(name, value);
+        if (mReal != null) {
+            try { mReal.getClass().getMethod("setFloat", String.class, float.class).invoke(mReal, name, value); } catch (Throwable ignored) {}
+        }
+    }
+    public void setString(String name, String value) {
+        mMap.put(name, value);
+        if (mReal != null) {
+            try { mReal.getClass().getMethod("setString", String.class, String.class).invoke(mReal, name, value); } catch (Throwable ignored) {}
+        }
+    }
+    public void setByteBuffer(String name, ByteBuffer bytes) {
+        mMap.put(name, bytes);
+        if (mReal != null) {
+            try { mReal.getClass().getMethod("setByteBuffer", String.class, ByteBuffer.class).invoke(mReal, name, bytes); } catch (Throwable ignored) {}
+        }
+    }
+    public void removeKey(String name) { mMap.remove(name); }
+    @Override public String toString() { return mReal != null ? mReal.toString() : mMap.toString(); }
+}
+""")
+
+add("j$/media/MediaCodecInfo.java", """
+package j$.media;
+import java.lang.reflect.Field;
+public final class MediaCodecInfo {
+    public static final class CodecProfileLevel {
+        public int profile;
+        public int level;
+    }
+    public static final class CodecCapabilities {
+        public int[] colorFormats = new int[0];
+        public CodecProfileLevel[] profileLevels = new CodecProfileLevel[0];
+        public final Object mReal;
+        public CodecCapabilities(Object real) {
+            mReal = real;
+            if (real != null) {
+                try {
+                    int[] cf = (int[]) real.getClass().getField("colorFormats").get(real);
+                    if (cf != null) colorFormats = cf;
+                } catch (Throwable ignored) {}
+                try {
+                    Object[] pls = (Object[]) real.getClass().getField("profileLevels").get(real);
+                    if (pls != null) {
+                        profileLevels = new CodecProfileLevel[pls.length];
+                        for (int i = 0; i < pls.length; i++) {
+                            CodecProfileLevel cpl = new CodecProfileLevel();
+                            if (pls[i] != null) {
+                                cpl.profile = pls[i].getClass().getField("profile").getInt(pls[i]);
+                                cpl.level = pls[i].getClass().getField("level").getInt(pls[i]);
+                            }
+                            profileLevels[i] = cpl;
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }
+        public boolean isFeatureSupported(String name) { return false; }
+        public boolean isFeatureRequired(String name) { return false; }
+        public VideoCapabilities getVideoCapabilities() { return new VideoCapabilities(); }
+        public EncoderCapabilities getEncoderCapabilities() { return new EncoderCapabilities(); }
+    }
+    public final Object mReal;
+    public MediaCodecInfo(Object real) { mReal = real; }
+    public String getName() {
+        if (mReal == null) return "";
+        try { return (String) mReal.getClass().getMethod("getName").invoke(mReal); } catch (Throwable t) { return ""; }
+    }
+    public boolean isHardwareAccelerated() { return false; }
+    public boolean isSoftwareOnly() { return true; }
+    public boolean isAlias() { return false; }
+    public boolean isVendor() { return false; }
+    public boolean isEncoder() {
+        if (mReal == null) return false;
+        try { return (Boolean) mReal.getClass().getMethod("isEncoder").invoke(mReal); } catch (Throwable t) { return false; }
+    }
+    public String[] getSupportedTypes() {
+        if (mReal == null) return new String[0];
+        try {
+            String[] types = (String[]) mReal.getClass().getMethod("getSupportedTypes").invoke(mReal);
+            return types != null ? types : new String[0];
+        } catch (Throwable t) { return new String[0]; }
+    }
+    public CodecCapabilities getCapabilitiesForType(String type) {
+        if (mReal == null || type == null) return null;
+        String[] types = getSupportedTypes();
+        boolean match = false;
+        for (int i = 0; i < types.length; i++) {
+            if (type.equalsIgnoreCase(types[i])) { match = true; break; }
+        }
+        if (!match) return null;
+        try {
+            Object caps = mReal.getClass().getMethod("getCapabilitiesForType", String.class).invoke(mReal, type);
+            return caps != null ? new CodecCapabilities(caps) : null;
+        } catch (Throwable t) { return null; }
+    }
+}
+""")
+
+add("j$/media/MediaCodecList.java", """
+package j$.media;
+public final class MediaCodecList {
+    public static final int REGULAR_CODECS = 0;
+    public static final int ALL_CODECS = 1;
+    public MediaCodecList(int kind) {}
+    public static int getCodecCount() {
+        if (!IcsMediaConfig.isHwVideoCodecEnabled()) return 0;
+        try {
+            return (Integer) Class.forName("android.media.MediaCodecList").getMethod("getCodecCount").invoke(null);
+        } catch (Throwable t) { return 0; }
+    }
+    public static MediaCodecInfo getCodecInfoAt(int index) {
+        if (!IcsMediaConfig.isHwVideoCodecEnabled()) return null;
+        try {
+            Object info = Class.forName("android.media.MediaCodecList").getMethod("getCodecInfoAt", int.class).invoke(null, index);
+            return info != null ? new MediaCodecInfo(info) : null;
+        } catch (Throwable t) { return null; }
+    }
+    public MediaCodecInfo[] getCodecInfos() {
+        int n = getCodecCount();
+        MediaCodecInfo[] out = new MediaCodecInfo[n];
+        for (int i = 0; i < n; i++) out[i] = getCodecInfoAt(i);
+        return out;
+    }
+}
+""")
+
+add("j$/media/MediaCodec.java", """
+package j$.media;
+import android.os.Bundle;
+import android.view.Surface;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+public final class MediaCodec {
+    public static final int BUFFER_FLAG_SYNC_FRAME = 1;
+    public static final int BUFFER_FLAG_CODEC_CONFIG = 2;
+    public static final int BUFFER_FLAG_END_OF_STREAM = 4;
+    public static final int CONFIGURE_FLAG_ENCODE = 1;
+    public static final int CRYPTO_MODE_UNENCRYPTED = 0;
+    public static final int CRYPTO_MODE_AES_CTR = 1;
+    public static final int INFO_TRY_AGAIN_LATER = -1;
+    public static final int INFO_OUTPUT_FORMAT_CHANGED = -2;
+    public static final int INFO_OUTPUT_BUFFERS_CHANGED = -3;
+
+    public static final class BufferInfo {
+        public int offset;
+        public int size;
+        public long presentationTimeUs;
+        public int flags;
+        public void set(int newOffset, int newSize, long newTimeUs, int newFlags) {
+            offset = newOffset; size = newSize; presentationTimeUs = newTimeUs; flags = newFlags;
+        }
+    }
+    public static final class CryptoInfo {
+        public int numSubSamples;
+        public int[] numBytesOfClearData;
+        public int[] numBytesOfEncryptedData;
+        public byte[] key;
+        public byte[] iv;
+        public int mode;
+        public void set(int n, int[] clear, int[] enc, byte[] k, byte[] v, int m) {
+            numSubSamples = n; numBytesOfClearData = clear; numBytesOfEncryptedData = enc; key = k; iv = v; mode = m;
+        }
+    }
+    public static final class CryptoException extends RuntimeException {
+        private final int mErrorCode;
+        public CryptoException(int errorCode, String detailMessage) { super(detailMessage); mErrorCode = errorCode; }
+        public int getErrorCode() { return mErrorCode; }
+    }
+
+    public final Object mReal;
+    private final Object mRealBufInfo;
+    private static boolean sReflInit;
+    private static Class<?> sMcCls, sMfCls, sMcrCls, sBiCls;
+    private static java.lang.reflect.Method sCreateDec, sCreateEnc, sCreateByName, sConfigure, sStart, sStop, sFlush, sRelease;
+    private static java.lang.reflect.Method sCreateInSurf, sSignalEos, sGetInBufs, sGetOutBufs, sDeqIn, sQIn, sDeqOut, sGetOutFmt, sRelOut, sSetParams, sSetScale;
+    private static java.lang.reflect.Field sBiOff, sBiSz, sBiPts, sBiFlg;
+
+    private static void ensureRefl() {
+        if (sReflInit) return;
+        sReflInit = true;
+        try {
+            sMcCls = Class.forName("android.media.MediaCodec");
+            sMfCls = Class.forName("android.media.MediaFormat");
+            sMcrCls = Class.forName("android.media.MediaCrypto");
+            sBiCls = Class.forName("android.media.MediaCodec$BufferInfo");
+            sCreateDec = sMcCls.getMethod("createDecoderByType", String.class);
+            sCreateEnc = sMcCls.getMethod("createEncoderByType", String.class);
+            sCreateByName = sMcCls.getMethod("createByCodecName", String.class);
+            sConfigure = sMcCls.getMethod("configure", sMfCls, Surface.class, sMcrCls, int.class);
+            sStart = sMcCls.getMethod("start");
+            sStop = sMcCls.getMethod("stop");
+            sFlush = sMcCls.getMethod("flush");
+            sRelease = sMcCls.getMethod("release");
+            sGetInBufs = sMcCls.getMethod("getInputBuffers");
+            sGetOutBufs = sMcCls.getMethod("getOutputBuffers");
+            sDeqIn = sMcCls.getMethod("dequeueInputBuffer", long.class);
+            sQIn = sMcCls.getMethod("queueInputBuffer", int.class, int.class, int.class, long.class, int.class);
+            sDeqOut = sMcCls.getMethod("dequeueOutputBuffer", sBiCls, long.class);
+            sGetOutFmt = sMcCls.getMethod("getOutputFormat");
+            sRelOut = sMcCls.getMethod("releaseOutputBuffer", int.class, boolean.class);
+            sSetScale = sMcCls.getMethod("setVideoScalingMode", int.class);
+            sBiOff = sBiCls.getField("offset");
+            sBiSz = sBiCls.getField("size");
+            sBiPts = sBiCls.getField("presentationTimeUs");
+            sBiFlg = sBiCls.getField("flags");
+            try { sCreateInSurf = sMcCls.getMethod("createInputSurface"); } catch (Throwable ignored) {}
+            try { sSignalEos = sMcCls.getMethod("signalEndOfInputStream"); } catch (Throwable ignored) {}
+            try { sSetParams = sMcCls.getMethod("setParameters", Bundle.class); } catch (Throwable ignored) {}
+        } catch (Throwable ignored) {}
+    }
+
+    private MediaCodec(Object real) {
+        mReal = real;
+        Object rbi = null;
+        if (real != null && sBiCls != null) {
+            try { rbi = sBiCls.newInstance(); } catch (Throwable ignored) {}
+        }
+        mRealBufInfo = rbi;
+    }
+
+    public static MediaCodec createDecoderByType(String type) throws IOException {
+        if (!IcsMediaConfig.isHwVideoCodecEnabled()) throw new IOException("HW codec disabled");
+        ensureRefl();
+        try {
+            Object r = sCreateDec.invoke(null, type);
+            return new MediaCodec(r);
+        } catch (Throwable t) { throw new IOException(t.toString()); }
+    }
+    public static MediaCodec createEncoderByType(String type) throws IOException {
+        if (!IcsMediaConfig.isHwVideoCodecEnabled()) throw new IOException("HW codec disabled");
+        ensureRefl();
+        try {
+            Object r = sCreateEnc.invoke(null, type);
+            return new MediaCodec(r);
+        } catch (Throwable t) { throw new IOException(t.toString()); }
+    }
+    public static MediaCodec createByCodecName(String name) throws IOException {
+        if (!IcsMediaConfig.isHwVideoCodecEnabled()) throw new IOException("HW codec disabled");
+        ensureRefl();
+        try {
+            Object r = sCreateByName.invoke(null, name);
+            return new MediaCodec(r);
+        } catch (Throwable t) { throw new IOException(t.toString()); }
+    }
+    public void configure(MediaFormat format, Surface surface, MediaCrypto crypto, int flags) {
+        if (mReal == null || sConfigure == null) return;
+        try {
+            sConfigure.invoke(mReal, format != null ? format.mReal : null, surface, crypto != null ? crypto.mReal : null, flags);
+        } catch (Throwable t) { throw new RuntimeException(t); }
+    }
+    public void start() {
+        if (mReal == null || sStart == null) return;
+        try { sStart.invoke(mReal); } catch (Throwable t) { throw new RuntimeException(t); }
+    }
+    public void stop() {
+        if (mReal == null || sStop == null) return;
+        try { sStop.invoke(mReal); } catch (Throwable ignored) {}
+    }
+    public void flush() {
+        if (mReal == null || sFlush == null) return;
+        try { sFlush.invoke(mReal); } catch (Throwable ignored) {}
+    }
+    public void setMediaDrmSession(byte[] sessionId) {}
+    public void release() {
+        if (mReal == null || sRelease == null) return;
+        try { sRelease.invoke(mReal); } catch (Throwable ignored) {}
+    }
+    public Surface createInputSurface() {
+        if (mReal == null || sCreateInSurf == null) return null;
+        try { return (Surface) sCreateInSurf.invoke(mReal); } catch (Throwable t) { return null; }
+    }
+    public void signalEndOfInputStream() {
+        if (mReal == null || sSignalEos == null) return;
+        try { sSignalEos.invoke(mReal); } catch (Throwable ignored) {}
+    }
+    public ByteBuffer[] getInputBuffers() {
+        if (mReal == null || sGetInBufs == null) return new ByteBuffer[0];
+        try { return (ByteBuffer[]) sGetInBufs.invoke(mReal); } catch (Throwable t) { return new ByteBuffer[0]; }
+    }
+    public ByteBuffer[] getOutputBuffers() {
+        if (mReal == null || sGetOutBufs == null) return new ByteBuffer[0];
+        try { return (ByteBuffer[]) sGetOutBufs.invoke(mReal); } catch (Throwable t) { return new ByteBuffer[0]; }
+    }
+    public int dequeueInputBuffer(long timeoutUs) {
+        if (mReal == null || sDeqIn == null) return INFO_TRY_AGAIN_LATER;
+        try { return (Integer) sDeqIn.invoke(mReal, timeoutUs); } catch (Throwable t) { return INFO_TRY_AGAIN_LATER; }
+    }
+    public void queueInputBuffer(int index, int offset, int size, long ptsUs, int flags) {
+        if (mReal == null || sQIn == null) return;
+        try { sQIn.invoke(mReal, index, offset, size, ptsUs, flags); } catch (Throwable ignored) {}
+    }
+    public void queueSecureInputBuffer(int index, int offset, CryptoInfo info, long ptsUs, int flags) {
+        queueInputBuffer(index, offset, 0, ptsUs, flags);
+    }
+    public int dequeueOutputBuffer(BufferInfo info, long timeoutUs) {
+        if (mReal == null || sDeqOut == null || mRealBufInfo == null) return INFO_TRY_AGAIN_LATER;
+        try {
+            int res = (Integer) sDeqOut.invoke(mReal, mRealBufInfo, timeoutUs);
+            if (info != null && res >= 0) {
+                info.offset = sBiOff.getInt(mRealBufInfo);
+                info.size = sBiSz.getInt(mRealBufInfo);
+                info.presentationTimeUs = sBiPts.getLong(mRealBufInfo);
+                info.flags = sBiFlg.getInt(mRealBufInfo);
+            }
+            return res;
+        } catch (Throwable t) { return INFO_TRY_AGAIN_LATER; }
+    }
+    public MediaFormat getOutputFormat() {
+        if (mReal == null || sGetOutFmt == null) return new MediaFormat();
+        try {
+            Object rf = sGetOutFmt.invoke(mReal);
+            return new MediaFormat(rf);
+        } catch (Throwable t) { return new MediaFormat(); }
+    }
+    public void releaseOutputBuffer(int index, boolean render) {
+        if (mReal == null || sRelOut == null) return;
+        try { sRelOut.invoke(mReal, index, render); } catch (Throwable ignored) {}
+    }
+    public void setParameters(Bundle params) {
+        if (mReal == null || sSetParams == null) return;
+        try { sSetParams.invoke(mReal, params); } catch (Throwable ignored) {}
+    }
+    public String getName() { return ""; }
+    public MediaCodecInfo getCodecInfo() { return new MediaCodecInfo(null); }
+    public void detachOutputSurface() {}
+    public void setVideoScalingMode(int mode) {
+        if (mReal == null || sSetScale == null) return;
+        try { sSetScale.invoke(mReal, mode); } catch (Throwable ignored) {}
+    }
+}
+""")
+
+# =========================================================================
+# 7. Remaining API 16-19 Compat/Stub Classes (so Dalvik verifier NEVER fails on ICS!)
+# =========================================================================
+stub_classes = {
+    "j$/animation/AnimatorPauseListener.java": "package j$.animation; import android.animation.Animator; public interface AnimatorPauseListener { void onAnimationPause(Animator a); void onAnimationResume(Animator a); }",
+    "j$/animation/RectEvaluator.java": "package j$.animation; import android.animation.TypeEvaluator; import android.graphics.Rect; public class RectEvaluator implements TypeEvaluator<Rect> { private Rect mRect; public RectEvaluator() {} public RectEvaluator(Rect r) { mRect = r; } @Override public Rect evaluate(float f, Rect s, Rect e) { int l=s.left+(int)((e.left-s.left)*f), t=s.top+(int)((e.top-s.top)*f), r=s.right+(int)((e.right-s.right)*f), b=s.bottom+(int)((e.bottom-s.bottom)*f); if (mRect==null) return new Rect(l,t,r,b); mRect.set(l,t,r,b); return mRect; } }",
+    "j$/animation/TimeAnimator.java": (
+        "package j$.animation; "
+        "import android.animation.ValueAnimator; "
+        "import android.os.SystemClock; "
+        "public class TimeAnimator extends ValueAnimator { "
+        "public interface TimeListener { void onTimeUpdate(TimeAnimator a, long totalTime, long deltaTime); } "
+        "private TimeListener mListener; private long mStartTime = -1L; private long mPrevTime = -1L; "
+        "public TimeAnimator() { "
+        "setFloatValues(0f, 1f); setRepeatCount(ValueAnimator.INFINITE); setDuration(1000L); "
+        "addUpdateListener(new AnimatorUpdateListener() { "
+        "@Override public void onAnimationUpdate(ValueAnimator anim) { "
+        "TimeListener l = mListener; if (l == null) return; "
+        "long now = SystemClock.uptimeMillis(); "
+        "if (mStartTime < 0L) mStartTime = now; "
+        "long total = now - mStartTime; "
+        "long delta = mPrevTime < 0L ? 0L : (now - mPrevTime); "
+        "mPrevTime = now; "
+        "l.onTimeUpdate(TimeAnimator.this, total, delta); "
+        "} }); } "
+        "@Override public void start() { mStartTime = -1L; mPrevTime = -1L; super.start(); } "
+        "public void setTimeListener(TimeListener l) { mListener = l; } }"
+    ),
+    "j$/Java8Compat.java": "package j$; public final class Java8Compat { public static <K, V> void forEach(java.util.Map<K, V> m, j$.util.function.BiConsumer<? super K, ? super V> a) { J8Compat.forEach(m, a); } }",
+    "j$/app/ActivityOptions.java": "package j$.app; import android.content.Context; import android.graphics.Bitmap; import android.graphics.Rect; import android.os.Bundle; import android.view.View; public class ActivityOptions { public static ActivityOptions makeCustomAnimation(Context c, int e, int x) { return new ActivityOptions(); } public static ActivityOptions makeScaleUpAnimation(View s, int x, int y, int w, int h) { return new ActivityOptions(); } public static ActivityOptions makeThumbnailScaleUpAnimation(View s, Bitmap b, int x, int y) { return new ActivityOptions(); } public ActivityOptions setLaunchDisplayId(int id) { return this; } public ActivityOptions setLaunchBounds(Rect r) { return this; } public ActivityOptions setPendingIntentBackgroundActivityStartMode(int m) { return this; } public ActivityOptions setPendingIntentCreatorBackgroundActivityStartMode(int m) { return this; } public ActivityOptions setShareIdentityEnabled(boolean b) { return this; } public ActivityOptions setAllowPassThroughOnTouchOutside(boolean b) { return this; } public Bundle toBundle() { return new Bundle(); } }",
+    "j$/app/AppOpsManager.java": "package j$.app; public class AppOpsManager { public static final int MODE_ALLOWED = 0; public static final int MODE_IGNORED = 1; public static final int MODE_ERRORED = 2; public int checkOpNoThrow(String op, int uid, String pkg) { return MODE_ALLOWED; } public int noteOpNoThrow(String op, int uid, String pkg) { return MODE_ALLOWED; } public void checkPackage(int uid, String pkg) {} }",
+    "j$/app/NotificationAction.java": "package j$.app; import android.app.PendingIntent; import android.os.Bundle; public class NotificationAction { public int icon; public CharSequence title; public PendingIntent actionIntent; public Bundle mExtras = new Bundle(); public NotificationAction(int i, CharSequence t, PendingIntent p) { icon=i; title=t; actionIntent=p; } public Bundle getExtras() { return mExtras; } }",
+    "j$/app/NotificationStyle.java": "package j$.app; import android.app.Notification; public abstract class NotificationStyle { public void setBuilder(Notification.Builder b) {} public Notification build() { return new Notification(); } }",
+    "j$/app/NotificationBigTextStyle.java": "package j$.app; public class NotificationBigTextStyle extends NotificationStyle { public NotificationBigTextStyle() {} public NotificationBigTextStyle(android.app.Notification.Builder b) {} public NotificationBigTextStyle setBigContentTitle(CharSequence t) { return this; } public NotificationBigTextStyle setSummaryText(CharSequence t) { return this; } public NotificationBigTextStyle bigText(CharSequence t) { return this; } }",
+    "j$/app/NotificationBigPictureStyle.java": "package j$.app; import android.graphics.Bitmap; public class NotificationBigPictureStyle extends NotificationStyle { public NotificationBigPictureStyle() {} public NotificationBigPictureStyle(android.app.Notification.Builder b) {} public NotificationBigPictureStyle setBigContentTitle(CharSequence t) { return this; } public NotificationBigPictureStyle setSummaryText(CharSequence t) { return this; } public NotificationBigPictureStyle bigPicture(Bitmap b) { return this; } public NotificationBigPictureStyle bigPicture(j$.graphics.drawable.Icon i) { return this; } public NotificationBigPictureStyle bigLargeIcon(Bitmap b) { return this; } public NotificationBigPictureStyle setContentDescription(CharSequence c) { return this; } public NotificationBigPictureStyle showBigPictureWhenCollapsed(boolean s) { return this; } }",
+    "j$/bluetooth/BluetoothManager.java": "package j$.bluetooth; import android.bluetooth.BluetoothAdapter; public final class BluetoothManager { public BluetoothAdapter getAdapter() { return BluetoothAdapter.getDefaultAdapter(); } }",
+    "j$/bluetooth/BluetoothGatt.java": "package j$.bluetooth; import java.util.Collections; import java.util.List; public final class BluetoothGatt { public void close() {} public void disconnect() {} public boolean discoverServices() { return false; } public List<BluetoothGattService> getServices() { return Collections.emptyList(); } public boolean setCharacteristicNotification(BluetoothGattCharacteristic c, boolean e) { return false; } public boolean requestMtu(int m) { return false; } public boolean readCharacteristic(BluetoothGattCharacteristic c) { return false; } public boolean writeCharacteristic(BluetoothGattCharacteristic c) { return false; } public boolean readDescriptor(BluetoothGattDescriptor d) { return false; } public boolean writeDescriptor(BluetoothGattDescriptor d) { return false; } }",
+    "j$/bluetooth/BluetoothGattCallback.java": "package j$.bluetooth; public abstract class BluetoothGattCallback {}",
+    "j$/bluetooth/BluetoothGattService.java": "package j$.bluetooth; import java.util.Collections; import java.util.List; import java.util.UUID; public class BluetoothGattService { public UUID getUuid() { return UUID.randomUUID(); } public int getInstanceId() { return 0; } public List<BluetoothGattCharacteristic> getCharacteristics() { return Collections.emptyList(); } }",
+    "j$/bluetooth/BluetoothGattCharacteristic.java": "package j$.bluetooth; import java.util.Collections; import java.util.List; import java.util.UUID; public class BluetoothGattCharacteristic { public UUID getUuid() { return UUID.randomUUID(); } public byte[] getValue() { return new byte[0]; } public boolean setValue(byte[] v) { return false; } public void setWriteType(int t) {} public int getProperties() { return 0; } public int getInstanceId() { return 0; } public List<BluetoothGattDescriptor> getDescriptors() { return Collections.emptyList(); } }",
+    "j$/bluetooth/BluetoothGattDescriptor.java": "package j$.bluetooth; import java.util.UUID; public class BluetoothGattDescriptor { public UUID getUuid() { return UUID.randomUUID(); } public byte[] getValue() { return new byte[0]; } public boolean setValue(byte[] v) { return false; } }",
+    "j$/graphics/PathOp.java": "package j$.graphics; public enum PathOp { DIFFERENCE, INTERSECT, UNION, XOR, REVERSE_DIFFERENCE }",
+    "j$/hardware/input/InputManager.java": "package j$.hardware.input; import android.os.Handler; import android.view.InputDevice; public final class InputManager { public interface InputDeviceListener { void onInputDeviceAdded(int id); void onInputDeviceRemoved(int id); void onInputDeviceChanged(int id); } public int[] getInputDeviceIds() { return InputDevice.getDeviceIds(); } public InputDevice getInputDevice(int id) { return InputDevice.getDevice(id); } public void registerInputDeviceListener(InputDeviceListener l, Handler h) {} public void unregisterInputDeviceListener(InputDeviceListener l) {} }",
+    "j$/media/AudioTimestamp.java": "package j$.media; public final class AudioTimestamp { public long framePosition; public long nanoTime; }",
+    "j$/media/MediaDrmException.java": "package j$.media; public class MediaDrmException extends Exception { public MediaDrmException(String m) { super(m); } }",
+    "j$/media/DeniedByServerException.java": "package j$.media; public final class DeniedByServerException extends MediaDrmException { public DeniedByServerException(String m) { super(m); } }",
+    "j$/media/NotProvisionedException.java": "package j$.media; public final class NotProvisionedException extends MediaDrmException { public NotProvisionedException(String m) { super(m); } }",
+    "j$/media/ResourceBusyException.java": "package j$.media; public final class ResourceBusyException extends MediaDrmException { public ResourceBusyException(String m) { super(m); } }",
+    "j$/media/UnsupportedSchemeException.java": "package j$.media; public final class UnsupportedSchemeException extends MediaDrmException { public UnsupportedSchemeException(String m) { super(m); } }",
+    "j$/media/MediaDrm.java": "package j$.media; import java.util.HashMap; import java.util.UUID; public final class MediaDrm { public interface OnEventListener { void onEvent(MediaDrm md, byte[] sid, int ev, int extra, byte[] data); } public static final class KeyRequest { public byte[] getData() { return new byte[0]; } public String getDefaultUrl() { return \"\"; } public int getRequestType() { return 0; } } public static final class ProvisionRequest { public byte[] getData() { return new byte[0]; } public String getDefaultUrl() { return \"\"; } } public MediaDrm(UUID u) throws UnsupportedSchemeException { throw new UnsupportedSchemeException(\"ICS\"); } public static boolean isCryptoSchemeSupported(UUID u) { return false; } public static boolean isCryptoSchemeSupported(UUID u, String m) { return false; } public void setOnEventListener(OnEventListener l) {} public byte[] openSession() throws NotProvisionedException, ResourceBusyException { return new byte[0]; } public void closeSession(byte[] sid) {} public KeyRequest getKeyRequest(byte[] scope, byte[] init, String mime, int kt, HashMap<String, String> opt) throws NotProvisionedException { return new KeyRequest(); } public byte[] provideKeyResponse(byte[] scope, byte[] resp) throws NotProvisionedException, DeniedByServerException { return new byte[0]; } public void restoreKeys(byte[] sid, byte[] ksid) {} public ProvisionRequest getProvisionRequest() { return new ProvisionRequest(); } public void provideProvisionResponse(byte[] resp) throws DeniedByServerException {} public String getPropertyString(String k) { return \"\"; } public void setPropertyString(String k, String v) {} public byte[] getPropertyByteArray(String k) { return new byte[0]; } public void setPropertyByteArray(String k, byte[] v) {} public boolean requiresSecureDecoder(String m, int l) { return false; } public HashMap<String, String> queryKeyStatus(byte[] sid) { return new HashMap<String, String>(); } public int getSecurityLevel(byte[] sid) { return 0; } public void release() {} }",
+    "j$/media/MediaExtractor.java": "package j$.media; import java.io.FileDescriptor; import java.io.IOException; public final class MediaExtractor { public void setDataSource(FileDescriptor fd) throws IOException {} public void setDataSource(FileDescriptor fd, long off, long len) throws IOException {} public int getTrackCount() { return 0; } public MediaFormat getTrackFormat(int i) { return new MediaFormat(); } public void release() {} }",
+    "j$/media/Image.java": "package j$.media; import java.nio.ByteBuffer; public abstract class Image { public static abstract class Plane { public abstract int getRowStride(); public abstract int getPixelStride(); public abstract ByteBuffer getBuffer(); } public abstract int getFormat(); public abstract int getWidth(); public abstract int getHeight(); public abstract long getTimestamp(); public abstract Plane[] getPlanes(); public abstract void close(); }",
+    "j$/media/ImageReader.java": "package j$.media; import android.os.Handler; import android.view.Surface; public class ImageReader { public interface OnImageAvailableListener { void onImageAvailable(ImageReader r); } private int mW, mH; public static ImageReader newInstance(int w, int h, int f, int m) { ImageReader r = new ImageReader(); r.mW = w; r.mH = h; return r; } public int getWidth() { return mW; } public int getHeight() { return mH; } public Surface getSurface() { return null; } public Image acquireLatestImage() { return null; } public Image acquireNextImage() { return null; } public void setOnImageAvailableListener(OnImageAvailableListener l, Handler h) {} public void close() {} }",
+    "j$/media/MediaRouter.java": "package j$.media; import android.content.Context; import android.view.Display; public class MediaRouter { public static abstract class Callback {} public static abstract class VolumeCallback {} public static class RouteCategory {} public static class RouteInfo { private Object mTag; public int getSupportedTypes() { return 0; } public int getVolume() { return 0; } public int getVolumeMax() { return 0; } public int getVolumeHandling() { return 0; } public int getPlaybackType() { return 0; } public int getPlaybackStream() { return 3; } public boolean isEnabled() { return false; } public boolean isConnecting() { return false; } public CharSequence getName(Context c) { return \"\"; } public CharSequence getDescription() { return \"\"; } public Display getPresentationDisplay() { return null; } public Object getTag() { return mTag; } public void setTag(Object t) { mTag = t; } public void requestSetVolume(int v) {} public void requestUpdateVolume(int d) {} } public static class RouteGroup extends RouteInfo {} public static class UserRouteInfo extends RouteInfo { public void setName(CharSequence n) {} public void setPlaybackType(int t) {} public void setPlaybackStream(int s) {} public void setVolume(int v) {} public void setVolumeMax(int m) {} public void setVolumeHandling(int h) {} public void setDescription(CharSequence d) {} public void setVolumeCallback(VolumeCallback cb) {} } public RouteInfo getDefaultRoute() { return new RouteInfo(); } public RouteInfo getSelectedRoute(int t) { return new RouteInfo(); } public int getRouteCount() { return 0; } public RouteInfo getRouteAt(int i) { return new RouteInfo(); } public void selectRoute(int t, RouteInfo r) {} public RouteCategory createRouteCategory(CharSequence n, boolean g) { return new RouteCategory(); } public UserRouteInfo createUserRoute(RouteCategory c) { return new UserRouteInfo(); } public void addUserRoute(UserRouteInfo r) {} public void removeUserRoute(UserRouteInfo r) {} public void addCallback(int t, Callback c) {} public void addCallback(int t, Callback c, int f) {} public void removeCallback(Callback c) {} }",
+    "j$/media/Rating.java": "package j$.media; public final class Rating { public static Rating newUnratedRating(int s) { return new Rating(); } public static Rating newPercentageRating(float p) { return new Rating(); } public static Rating newStarRating(int s, float r) { return new Rating(); } public static Rating newThumbRating(boolean t) { return new Rating(); } public static Rating newHeartRating(boolean h) { return new Rating(); } public int getRatingStyle() { return 0; } public boolean isRated() { return false; } public float getPercentRating() { return -1f; } public float getStarRating() { return -1f; } public boolean isThumbUp() { return false; } public boolean hasHeart() { return false; } }",
+    "j$/media/audiofx/AcousticEchoCanceler.java": "package j$.media.audiofx; public class AcousticEchoCanceler { public static boolean isAvailable() { return false; } public static AcousticEchoCanceler create(int id) { return null; } public void release() {} }",
+    "j$/nfc/NfcReaderCallback.java": "package j$.nfc; import android.nfc.Tag; public interface NfcReaderCallback { void onTagDiscovered(Tag tag); }",
+    "j$/opengl/EGLDisplay.java": "package j$.opengl; public class EGLDisplay {}",
+    "j$/opengl/EGLContext.java": "package j$.opengl; public class EGLContext {}",
+    "j$/opengl/EGLSurface.java": "package j$.opengl; public class EGLSurface {}",
+    "j$/opengl/EGLConfig.java": "package j$.opengl; public class EGLConfig {}",
+    "j$/opengl/EGL14.java": "package j$.opengl; public class EGL14 { public static final EGLDisplay EGL_NO_DISPLAY = new EGLDisplay(); public static final EGLContext EGL_NO_CONTEXT = new EGLContext(); public static final EGLSurface EGL_NO_SURFACE = new EGLSurface(); public static EGLDisplay eglGetDisplay(int id) { return EGL_NO_DISPLAY; } public static boolean eglInitialize(EGLDisplay d, int[] maj, int mo, int[] min, int mio) { return false; } public static int eglGetError() { return 0x3000; } public static String eglQueryString(EGLDisplay d, int n) { return \"\"; } public static boolean eglChooseConfig(EGLDisplay d, int[] al, int ao, EGLConfig[] c, int co, int cs, int[] nc, int nco) { return false; } public static EGLContext eglCreateContext(EGLDisplay d, EGLConfig c, EGLContext s, int[] a, int o) { return EGL_NO_CONTEXT; } public static EGLSurface eglCreatePbufferSurface(EGLDisplay d, EGLConfig c, int[] a, int o) { return EGL_NO_SURFACE; } public static boolean eglMakeCurrent(EGLDisplay d, EGLSurface dr, EGLSurface rd, EGLContext c) { return false; } public static boolean eglDestroySurface(EGLDisplay d, EGLSurface s) { return true; } public static boolean eglDestroyContext(EGLDisplay d, EGLContext c) { return true; } public static boolean eglReleaseThread() { return true; } public static boolean eglTerminate(EGLDisplay d) { return true; } }",
+    "j$/os/CancellationSignal.java": "package j$.os; public final class CancellationSignal { public interface OnCancelListener { void onCancel(); } private boolean mCanceled; public boolean isCanceled() { return mCanceled; } public void cancel() { mCanceled = true; } public void setOnCancelListener(OnCancelListener l) {} }",
+    "j$/os/Trace.java": "package j$.os; public final class Trace { public static void beginSection(String name) {} public static void endSection() {} public static boolean isEnabled() { return false; } public static void setCounter(String name, long v) {} }",
+    "j$/os/UserHandle.java": "package j$.os; import android.os.Parcel; import android.os.Parcelable; public final class UserHandle implements Parcelable { public static final UserHandle OWNER = new UserHandle(); public static int getAppId(int uid) { return uid % 100000; } @Override public int describeContents() { return 0; } @Override public void writeToParcel(Parcel p, int f) {} public static final Creator<UserHandle> CREATOR = new Creator<UserHandle>() { public UserHandle createFromParcel(Parcel in) { return OWNER; } public UserHandle[] newArray(int s) { return new UserHandle[s]; } }; }",
+    "j$/os/UserManager.java": "package j$.os; import android.os.Bundle; import java.util.Collections; import java.util.List; public class UserManager { public Bundle getApplicationRestrictions(String pkg) { return new Bundle(); } public boolean isUserUnlocked() { return true; } public boolean isUserRunning(UserHandle u) { return true; } public List<UserHandle> getUserProfiles() { return Collections.singletonList(UserHandle.OWNER); } public long getSerialNumberForUser(UserHandle u) { return 0L; } }",
+    "j$/print/PageRange.java": "package j$.print; public final class PageRange { public static final PageRange ALL_PAGES = new PageRange(0, Integer.MAX_VALUE); private final int mStart, mEnd; public PageRange(int s, int e) { mStart = s; mEnd = e; } public int getStart() { return mStart; } public int getEnd() { return mEnd; } }",
+    "j$/print/PrintAttributes.java": "package j$.print; public final class PrintAttributes { public static final class Margins { public static final Margins NO_MARGINS = new Margins(0,0,0,0); private final int l,t,r,b; public Margins(int l, int t, int r, int b) { this.l=l; this.t=t; this.r=r; this.b=b; } public int getLeftMils() { return l; } public int getTopMils() { return t; } public int getRightMils() { return r; } public int getBottomMils() { return b; } } public static final class MediaSize { public static final MediaSize ISO_A4 = new MediaSize(\"ISO_A4\",\"A4\",8270,11690); private final int w,h; public MediaSize(String id, String l, int w, int h) { this.w=w; this.h=h; } public int getWidthMils() { return w; } public int getHeightMils() { return h; } } public static final class Resolution { private final int h,v; public Resolution(String id, String l, int h, int v) { this.h=h; this.v=v; } public int getHorizontalDpi() { return h; } public int getVerticalDpi() { return v; } } public Margins getMinMargins() { return Margins.NO_MARGINS; } public MediaSize getMediaSize() { return MediaSize.ISO_A4; } public Resolution getResolution() { return new Resolution(\"default\",\"default\",300,300); } }",
+    "j$/print/PrintDocumentInfo.java": "package j$.print; public final class PrintDocumentInfo { public static final class Builder { public Builder(String n) {} public Builder setContentType(int t) { return this; } public Builder setPageCount(int c) { return this; } public PrintDocumentInfo build() { return new PrintDocumentInfo(); } } }",
+    "j$/print/PrintDocumentAdapter.java": "package j$.print; import android.os.Bundle; import android.os.ParcelFileDescriptor; import j$.os.CancellationSignal; public abstract class PrintDocumentAdapter { public static abstract class LayoutResultCallback { public void onLayoutFinished(PrintDocumentInfo i, boolean c) {} public void onLayoutFailed(CharSequence e) {} public void onLayoutCancelled() {} } public static abstract class WriteResultCallback { public void onWriteFinished(PageRange[] p) {} public void onWriteFailed(CharSequence e) {} public void onWriteCancelled() {} } public void onStart() {} public abstract void onLayout(PrintAttributes o, PrintAttributes n, CancellationSignal c, LayoutResultCallback cb, Bundle e); public abstract void onWrite(PageRange[] p, ParcelFileDescriptor d, CancellationSignal c, WriteResultCallback cb); public void onFinish() {} }",
+    "j$/print/PrintJob.java": "package j$.print; public final class PrintJob { public void cancel() {} public boolean isCancelled() { return true; } }",
+    "j$/print/PrintManager.java": "package j$.print; public final class PrintManager { public PrintJob print(String name, PrintDocumentAdapter a, PrintAttributes attr) { return new PrintJob(); } }",
+    "j$/provider/DocumentsContract.java": "package j$.provider; import android.content.ContentResolver; import android.content.Context; import android.net.Uri; public final class DocumentsContract { public static boolean isDocumentUri(Context c, Uri u) { return false; } public static boolean isTreeUri(Uri u) { return false; } public static boolean deleteDocument(ContentResolver cr, Uri u) { return false; } public static String getDocumentId(Uri u) { return u != null ? u.getLastPathSegment() : null; } }",
+    "j$/provider/TelephonySms.java": "package j$.provider; import android.content.Context; public final class TelephonySms { public static final String CONTENT_URI = \"content://sms\"; public static String getDefaultSmsPackage(Context c) { return null; } }",
+    "j$/renderscript/ScriptIntrinsicBlur.java": "package j$.renderscript; import android.renderscript.Allocation; import android.renderscript.Element; import android.renderscript.RenderScript; public final class ScriptIntrinsicBlur { public static ScriptIntrinsicBlur create(RenderScript rs, Element e) { return new ScriptIntrinsicBlur(); } public void setRadius(float r) {} public void setInput(Allocation a) {} public void forEach(Allocation a) {} }",
+    "j$/service/notification/StatusBarNotification.java": "package j$.service.notification; import android.app.Notification; public class StatusBarNotification { public int getId() { return 0; } public String getTag() { return null; } public Notification getNotification() { return new Notification(); } }",
+    "j$/text/TextDirectionHeuristic.java": "package j$.text; public interface TextDirectionHeuristic { boolean isRtl(char[] array, int start, int count); boolean isRtl(CharSequence cs, int start, int count); }",
+    "j$/text/TextDirectionHeuristics.java": "package j$.text; public final class TextDirectionHeuristics { private static final TextDirectionHeuristic LTR_IMPL = new TextDirectionHeuristic() { public boolean isRtl(char[] a, int s, int c) { return false; } public boolean isRtl(CharSequence cs, int s, int c) { return false; } }; public static final TextDirectionHeuristic LTR = LTR_IMPL; public static final TextDirectionHeuristic RTL = LTR_IMPL; public static final TextDirectionHeuristic FIRSTSTRONG_LTR = LTR_IMPL; public static final TextDirectionHeuristic FIRSTSTRONG_RTL = LTR_IMPL; public static final TextDirectionHeuristic ANYRTL_LTR = LTR_IMPL; public static final TextDirectionHeuristic LOCALE = LTR_IMPL; }",
+    "j$/text/style/LocaleSpan.java": "package j$.text.style; import android.text.TextPaint; import android.text.style.MetricAffectingSpan; import java.util.Locale; public class LocaleSpan extends MetricAffectingSpan { private final Locale mLocale; public LocaleSpan(Locale l) { mLocale = l; } public LocaleSpan(j$.os.LocaleList ll) { mLocale = (ll != null && ll.size() > 0) ? ll.get(0) : Locale.getDefault(); } public Locale getLocale() { return mLocale; } @Override public void updateDrawState(TextPaint ds) {} @Override public void updateMeasureState(TextPaint p) {} }",
+    "j$/transition/Transition.java": "package j$.transition; import android.view.View; import android.animation.TimeInterpolator; public abstract class Transition implements Cloneable { public interface TransitionListener { void onTransitionStart(Transition t); void onTransitionEnd(Transition t); void onTransitionCancel(Transition t); void onTransitionPause(Transition t); void onTransitionResume(Transition t); } public Transition addListener(TransitionListener l) { return this; } public Transition removeListener(TransitionListener l) { return this; } public Transition setDuration(long d) { return this; } public long getDuration() { return 0; } public Transition setStartDelay(long d) { return this; } public long getStartDelay() { return 0; } public Transition setInterpolator(TimeInterpolator i) { return this; } public Transition addTarget(View v) { return this; } public Transition addTarget(int id) { return this; } public Transition addTarget(Class<?> c) { return this; } public Transition addTarget(String n) { return this; } public Transition removeTarget(View v) { return this; } public Transition removeTarget(int id) { return this; } public Transition excludeTarget(View v, boolean e) { return this; } public Transition excludeTarget(int id, boolean e) { return this; } public Transition excludeTarget(Class<?> c, boolean e) { return this; } public Transition excludeChildren(View v, boolean e) { return this; } public Transition excludeChildren(int id, boolean e) { return this; } }",
+    "j$/transition/TransitionValues.java": "package j$.transition; import android.view.View; import java.util.HashMap; import java.util.Map; public class TransitionValues { public final Map<String, Object> values = new HashMap<String, Object>(); public View view; }",
+    "j$/transition/Visibility.java": "package j$.transition; public abstract class Visibility extends Transition {}",
+    "j$/transition/Fade.java": "package j$.transition; public class Fade extends Visibility { public Fade() {} public Fade(int m) {} }",
+    "j$/transition/ChangeBounds.java": "package j$.transition; public class ChangeBounds extends Transition {}",
+    "j$/transition/TransitionSet.java": "package j$.transition; public class TransitionSet extends Transition { public static final int ORDERING_TOGETHER = 0; public static final int ORDERING_SEQUENTIAL = 1; public TransitionSet addTransition(Transition t) { return this; } public TransitionSet setOrdering(int o) { return this; } public TransitionSet setDuration(long d) { return this; } public TransitionSet setStartDelay(long d) { return this; } public TransitionSet setInterpolator(android.animation.TimeInterpolator i) { return this; } public TransitionSet addListener(TransitionListener l) { return this; } }",
+    "j$/transition/AutoTransition.java": "package j$.transition; public class AutoTransition extends TransitionSet {}",
+    "j$/transition/TransitionManager.java": "package j$.transition; import android.view.ViewGroup; public class TransitionManager { public static void beginDelayedTransition(ViewGroup root) {} public static void beginDelayedTransition(ViewGroup root, Transition t) {} public static void endTransitions(ViewGroup root) {} }",
+    "j$/view/ActionProviderVisibilityListener.java": "package j$.view; public interface ActionProviderVisibilityListener { void onActionProviderVisibilityChanged(boolean isVisible); }",
+    "j$/view/ViewOverlay.java": "package j$.view; import android.graphics.drawable.Drawable; public class ViewOverlay { public void add(Drawable d) {} public void remove(Drawable d) {} public void clear() {} }",
+    "j$/view/ViewGroupOverlay.java": "package j$.view; import android.view.View; public class ViewGroupOverlay extends ViewOverlay { public void add(View v) {} public void remove(View v) {} }",
+    "j$/view/OnDrawListener.java": "package j$.view; public interface OnDrawListener { void onDraw(); }",
+    "j$/view/OnWindowFocusChangeListener.java": "package j$.view; public interface OnWindowFocusChangeListener { void onWindowFocusChanged(boolean hasFocus); }",
+    "j$/view/WindowId.java": "package j$.view; public class WindowId {}",
+    "j$/view/accessibility/TouchExplorationStateChangeListener.java": "package j$.view.accessibility; public interface TouchExplorationStateChangeListener { void onTouchExplorationStateChanged(boolean enabled); }",
+    "j$/view/accessibility/AccessibilityNodeProvider.java": "package j$.view.accessibility; import android.os.Bundle; import android.view.accessibility.AccessibilityNodeInfo; import java.util.List; public abstract class AccessibilityNodeProvider { public AccessibilityNodeInfo createAccessibilityNodeInfo(int id) { return null; } public boolean performAction(int id, int act, Bundle args) { return false; } public List<AccessibilityNodeInfo> findAccessibilityNodeInfosByText(String t, int id) { return null; } public AccessibilityNodeInfo findFocus(int focus) { return null; } }",
+    "j$/view/accessibility/CollectionInfo.java": "package j$.view.accessibility; public final class CollectionInfo { private final int r, c; private final boolean h; private CollectionInfo(int r, int c, boolean h) { this.r=r; this.c=c; this.h=h; } public static CollectionInfo obtain(int r, int c, boolean h) { return new CollectionInfo(r,c,h); } public static CollectionInfo obtain(int r, int c, boolean h, int m) { return new CollectionInfo(r,c,h); } public int getRowCount() { return r; } public int getColumnCount() { return c; } public boolean isHierarchical() { return h; } }",
+    "j$/view/accessibility/CollectionItemInfo.java": "package j$.view.accessibility; public final class CollectionItemInfo { private final int ri, rs, ci, cs; private final boolean h; private CollectionItemInfo(int ri, int rs, int ci, int cs, boolean h) { this.ri=ri; this.rs=rs; this.ci=ci; this.cs=cs; this.h=h; } public static CollectionItemInfo obtain(int ri, int rs, int ci, int cs, boolean h) { return new CollectionItemInfo(ri,rs,ci,cs,h); } public static CollectionItemInfo obtain(int ri, int rs, int ci, int cs, boolean h, boolean s) { return new CollectionItemInfo(ri,rs,ci,cs,h); } public int getRowIndex() { return ri; } public int getRowSpan() { return rs; } public int getColumnIndex() { return ci; } public int getColumnSpan() { return cs; } public boolean isHeading() { return h; } }",
+    "j$/view/accessibility/RangeInfo.java": "package j$.view.accessibility; public final class RangeInfo { private final float mn, mx, cur; private RangeInfo(float mn, float mx, float cur) { this.mn=mn; this.mx=mx; this.cur=cur; } public static RangeInfo obtain(int t, float min, float max, float cur) { return new RangeInfo(min,max,cur); } public float getMin() { return mn; } public float getMax() { return mx; } public float getCurrent() { return cur; } }",
+    "j$/view/accessibility/CaptioningManager.java": "package j$.view.accessibility; import java.util.Locale; public class CaptioningManager { public static final class CaptionStyle { public int foregroundColor; public int backgroundColor; public int edgeType; public int edgeColor; public int windowColor; public android.graphics.Typeface getTypeface() { return null; } public boolean hasForegroundColor() { return false; } public boolean hasBackgroundColor() { return false; } public boolean hasEdgeType() { return false; } public boolean hasEdgeColor() { return false; } public boolean hasWindowColor() { return false; } } public static abstract class CaptioningChangeListener { public void onEnabledChanged(boolean e) {} public void onUserStyleChanged(CaptionStyle s) {} public void onLocaleChanged(Locale l) {} public void onFontScaleChanged(float f) {} } public boolean isEnabled() { return false; } public float getFontScale() { return 1.0f; } public Locale getLocale() { return Locale.getDefault(); } public CaptionStyle getUserStyle() { return new CaptionStyle(); } public void addCaptioningChangeListener(CaptioningChangeListener l) {} public void removeCaptioningChangeListener(CaptioningChangeListener l) {} }",
+    "j$/view/textservice/SentenceSuggestionsInfo.java": "package j$.view.textservice; import android.view.textservice.SuggestionsInfo; public final class SentenceSuggestionsInfo { public int getSuggestionsCount() { return 0; } public SuggestionsInfo getSuggestionsInfoAt(int i) { return null; } public int getOffsetAt(int i) { return 0; } public int getLengthAt(int i) { return 0; } }",
+    "j$/webkit/JavascriptInterface.java": "package j$.webkit; import java.lang.annotation.*; @Retention(RetentionPolicy.RUNTIME) @Target({ElementType.METHOD}) public @interface JavascriptInterface {}",
+    "j$/webkit/WebViewFindListener.java": "package j$.webkit; public interface WebViewFindListener { void onFindResultReceived(int active, int count, boolean done); }",
+    "j$/widget/AutoCompleteOnDismissListener.java": "package j$.widget; public interface AutoCompleteOnDismissListener { void onDismiss(); }",
+}
+for rel, code in stub_classes.items():
+    add(rel, code)
+
+# =========================================================================
+# 8. j$.AndroidIcsCompat — ALL 293 missing API 16-19 methods & 6 missing fields!
+# =========================================================================
+add("j$/AndroidIcsCompat.java", """
+package j$;
+import android.accessibilityservice.AccessibilityServiceInfo;
+import android.animation.*;
+import android.app.*;
+import android.app.admin.DevicePolicyManager;
+import android.appwidget.AppWidgetManager;
+import android.appwidget.AppWidgetProvider;
+import android.bluetooth.BluetoothDevice;
+import android.content.*;
+import android.content.pm.*;
+import android.content.res.Configuration;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteClosable;
+import android.database.sqlite.SQLiteDatabase;
+import android.graphics.*;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.location.Location;
+import android.media.AudioManager;
+import android.media.AudioTrack;
+import android.net.ConnectivityManager;
+import android.net.Uri;
+import android.nfc.*;
+import android.os.*;
+import android.text.TextUtils;
+import android.util.DisplayMetrics;
+import android.view.*;
+import android.view.accessibility.*;
+import android.view.textservice.SpellCheckerSession;
+import android.view.textservice.TextInfo;
+import android.webkit.WebSettings;
+import android.widget.*;
+import java.io.File;
+import java.io.FileNotFoundException;
+import java.net.InetSocketAddress;
+import java.util.*;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+public final class AndroidIcsCompat {
+    private static final AtomicInteger sNextViewId = new AtomicInteger(100000);
+    private AndroidIcsCompat() {}
+
+    // --- Java 7 / stdlib ---
+    public static int boolCompare(boolean x, boolean y) { return (x == y) ? 0 : (x ? 1 : -1); }
+    public static boolean isSurrogate(char ch) { return ch >= '\\uD800' && ch <= '\\uDFFF'; }
+    public static int intCompare(int x, int y) { return (x < y) ? -1 : ((x == y) ? 0 : 1); }
+    public static int longCompare(long x, long y) { return (x < y) ? -1 : ((x == y) ? 0 : 1); }
+    public static String lineSeparator() { return "\\n"; }
+    public static Throwable[] getSuppressed(Throwable t) { return new Throwable[0]; }
+    public static String getHostString(InetSocketAddress addr) {
+        if (addr == null) return "";
+        String h = addr.getHostName();
+        return h != null ? h : "";
+    }
+    public static <T> Iterator<T> emptyIterator() { return Collections.<T>emptyList().iterator(); }
+    public static JSONArray newJSONArray(Object array) { return new JSONArray(); }
+    public static Object jsonArrayRemove(JSONArray a, int idx) {
+        if (a == null || idx < 0 || idx >= a.length()) return null;
+        return a.opt(idx);
+    }
+    public static Object jsonObjectWrap(Object o) { return o == null ? JSONObject.NULL : o; }
+
+    // --- Missing API 16-19 fields ---
+    public static int getLastTrimLevel(ActivityManager.RunningAppProcessInfo info) { return 0; }
+    public static Bundle getNotificationExtras(Notification n) { return new Bundle(); }
+    public static String getParentActivityName(ActivityInfo ai) { return null; }
+    public static int[] getRequestedPermissionsFlags(PackageInfo pi) { return null; }
+    public static int getDensityDpi(Configuration c) {
+        try {
+            DisplayMetrics dm = android.content.res.Resources.getSystem().getDisplayMetrics();
+            if (dm != null && dm.densityDpi > 0) return dm.densityDpi;
+        } catch (Throwable ignored) {}
+        return DisplayMetrics.DENSITY_DEFAULT;
+    }
+    public static WebSettings.LayoutAlgorithm getTextAutosizing() { return WebSettings.LayoutAlgorithm.NORMAL; }
+
+    // --- AccessibilityServiceInfo / Animation ---
+    public static int getCapabilities(AccessibilityServiceInfo i) { return 0; }
+    public static void addPauseListener(Animator a, j$.animation.AnimatorPauseListener l) {}
+    public static boolean isPaused(Animator a) { return false; }
+    public static void pause(Animator a) {}
+    public static void resume(Animator a) {}
+    public static void enableTransitionType(LayoutTransition lt, int type) {}
+    public static void setAutoCancel(ObjectAnimator oa, boolean cancel) {}
+
+    // --- Activity / ActivityManager / Keyguard / Notification / PendingIntent / DPM / AppWidget ---
+    public static void finishAffinity(Activity a) { if (a != null) a.finish(); }
+    public static Intent getParentActivityIntent(Activity a) { return null; }
+    public static boolean isDestroyed(Activity a) { return a == null || a.isFinishing(); }
+    public static boolean navigateUpTo(Activity a, Intent i) { if (a != null) a.finish(); return true; }
+    public static void reportFullyDrawn(Activity a) {}
+    public static boolean shouldUpRecreateTask(Activity a, Intent i) { return false; }
+    public static void startActivity(Activity a, Intent i, Bundle b) { if (a != null) a.startActivity(i); }
+    public static void startActivityForResult(Activity a, Intent i, int r, Bundle b) { if (a != null) a.startActivityForResult(i, r); }
+    public static void startIntentSender(Activity a, IntentSender s, Intent f, int fm, int fv, int e, Bundle b) throws IntentSender.SendIntentException {
+        if (a != null) a.startIntentSender(s, f, fm, fv, e);
+    }
+    public static void startIntentSenderForResult(Activity a, IntentSender s, int r, Intent f, int fm, int fv, int e, Bundle b) throws IntentSender.SendIntentException {
+        if (a != null) a.startIntentSenderForResult(s, r, f, fm, fv, e);
+    }
+    public static boolean clearApplicationUserData(ActivityManager am) { return false; }
+    public static void getMyMemoryState(ActivityManager.RunningAppProcessInfo out) {
+        if (out != null) out.importance = ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND;
+    }
+    private static Boolean sIsLowRam;
+    public static boolean isLowRamDevice(ActivityManager am) {
+        // Activate Chrome's built-in low-RAM mode on Android 4.0-4.4 and <= 2GB Android 5.0-6.0 devices!
+        Boolean cached = sIsLowRam;
+        if (cached != null) return cached.booleanValue();
+        boolean low = (Build.VERSION.SDK_INT <= 19);
+        if (!low) {
+            java.io.BufferedReader br = null;
+            try {
+                br = new java.io.BufferedReader(new java.io.FileReader("/proc/meminfo"), 512);
+                String line;
+                while ((line = br.readLine()) != null) {
+                    if (line.startsWith("MemTotal:")) {
+                        long kb = 0L;
+                        boolean seenDigit = false;
+                        for (int i = 9; i < line.length(); i++) {
+                            char c = line.charAt(i);
+                            if (c >= '0' && c <= '9') {
+                                kb = kb * 10L + (c - '0');
+                                seenDigit = true;
+                            } else if (seenDigit) {
+                                break;
+                            }
+                        }
+                        if (seenDigit) {
+                            low = (kb <= 2200000L);
+                        }
+                        break;
+                    }
+                }
+            } catch (Throwable ignored) {
+                low = true;
+            } finally {
+                if (br != null) try { br.close(); } catch (Throwable ignored) {}
+            }
+        }
+        sIsLowRam = Boolean.valueOf(low);
+        return low;
+    }
+    public static void startActivity(Context c, Intent i, Bundle b) {
+        if (c == null) return;
+        // Unwrap Application (NR5 overrides startActivity(Intent) -> startActivity(Intent, Bundle)!)
+        if (c instanceof Application) {
+            Context base = ((Application) c).getBaseContext();
+            if (base != null) {
+                base.startActivity(i);
+                return;
+            }
+        }
+        c.startActivity(i);
+    }
+    public static void startActivities(Context c, Intent[] intents, Bundle b) { if (c != null) c.startActivities(intents); }
+    public static void startIntentSender(Context c, IntentSender s, Intent f, int fm, int fv, int e, Bundle b) throws IntentSender.SendIntentException {
+        if (c != null) c.startIntentSender(s, f, fm, fv, e);
+    }
+    public static boolean isKeyguardLocked(KeyguardManager km) { return km != null && km.inKeyguardRestrictedInputMode(); }
+    public static boolean isKeyguardSecure(KeyguardManager km) { return false; }
+    public static Notification.Builder addAction(Notification.Builder b, int icon, CharSequence title, PendingIntent pi) { return b; }
+    @SuppressWarnings("deprecation")
+    public static Notification build(Notification.Builder b) { return b != null ? b.getNotification() : new Notification(); }
+    public static Notification.Builder setExtras(Notification.Builder b, Bundle e) { return b; }
+    public static Notification.Builder setPriority(Notification.Builder b, int p) { return b; }
+    public static Notification.Builder setShowWhen(Notification.Builder b, boolean s) { return b; }
+    public static Notification.Builder setStyle(Notification.Builder b, j$.app.NotificationStyle s) { return b; }
+    public static Notification.Builder setSubText(Notification.Builder b, CharSequence t) { return b; }
+    public static Notification.Builder setUsesChronometer(Notification.Builder b, boolean u) { return b; }
+    public static PendingIntent getActivity(Context c, int req, Intent i, int flags, Bundle b) {
+        return PendingIntent.getActivity(c, req, i, flags);
+    }
+    public static String getCreatorPackage(PendingIntent pi) { return pi != null ? pi.getTargetPackage() : null; }
+    public static boolean isDeviceOwnerApp(DevicePolicyManager dpm, String pkg) { return false; }
+    public static Bundle getAppWidgetOptions(AppWidgetManager m, int id) { return new Bundle(); }
+    public static void onAppWidgetOptionsChanged(AppWidgetProvider p, Context c, AppWidgetManager m, int id, Bundle o) {}
+    public static int getType(BluetoothDevice d) { return 0; }
+
+    // --- Content / ClipData / Context / Intent / Configuration / SQLite ---
+    public static CharSequence coerceToStyledText(ClipData.Item item, Context ctx) { return item != null ? item.coerceToText(ctx) : ""; }
+    public static String getHtmlText(ClipData.Item item) { return null; }
+    public static ClipData newHtmlText(CharSequence label, CharSequence text, String html) { return ClipData.newPlainText(label, text); }
+    public static Bundle call(ContentProviderClient c, String m, String a, Bundle e) { return null; }
+    public static Cursor query(ContentProviderClient c, Uri u, String[] p, String s, String[] sa, String so, j$.os.CancellationSignal cs) throws RemoteException {
+        return c != null ? c.query(u, p, s, sa, so) : null;
+    }
+    public static ContentProviderClient acquireUnstableContentProviderClient(ContentResolver cr, Uri u) {
+        return cr != null ? cr.acquireContentProviderClient(u) : null;
+    }
+    public static ParcelFileDescriptor openFileDescriptor(ContentResolver cr, Uri u, String mode, j$.os.CancellationSignal cs) throws FileNotFoundException {
+        return cr != null ? cr.openFileDescriptor(u, mode) : null;
+    }
+    public static void takePersistableUriPermission(ContentResolver cr, Uri u, int flags) {}
+    public static Context createConfigurationContext(Context ctx, Configuration cfg) {
+        if (ctx == null) return null;
+        if (Build.VERSION.SDK_INT >= 17 && cfg != null) {
+            try {
+                return (Context) Context.class.getMethod("createConfigurationContext", Configuration.class).invoke(ctx, cfg);
+            } catch (Throwable ignored) {}
+        }
+        Context cur = ctx;
+        while (cur instanceof ContextWrapper) {
+            Context base = ((ContextWrapper) cur).getBaseContext();
+            if (base == null || base == cur) break;
+            cur = base;
+        }
+        return cur;
+    }
+    public static File[] getExternalCacheDirs(Context ctx) {
+        File f = ctx != null ? ctx.getExternalCacheDir() : null;
+        return f != null ? new File[]{f} : new File[0];
+    }
+    public static File[] getExternalFilesDirs(Context ctx, String type) {
+        File f = ctx != null ? ctx.getExternalFilesDir(type) : null;
+        return f != null ? new File[]{f} : new File[0];
+    }
+    public static ClipData getClipData(Intent i) { return null; }
+    public static void setClipData(Intent i, ClipData cd) {}
+    public static String normalizeMimeType(String type) { return type != null ? type.trim().toLowerCase(Locale.US) : null; }
+    public static int getLayoutDirection(Configuration c) { return 0; }
+    public static void setLocale(Configuration c, Locale l) { if (c != null) c.locale = l; }
+    public static void close(SQLiteClosable c) { if (c != null) c.releaseReference(); }
+    public static void setForeignKeyConstraintsEnabled(SQLiteDatabase db, boolean enabled) {}
+
+    // --- Graphics / Bitmap / Paint / Path / SurfaceTexture / Drawable ---
+    public static Bitmap createBitmap(DisplayMetrics dm, int w, int h, Bitmap.Config cfg) { return Bitmap.createBitmap(w, h, cfg); }
+    public static int getAllocationByteCount(Bitmap b) { return b != null ? b.getByteCount() : 0; }
+    public static void reconfigure(Bitmap b, int w, int h, Bitmap.Config cfg) {}
+    public static void setPremultiplied(Bitmap b, boolean p) {}
+    public static Locale getTextLocale(Paint p) { return Locale.getDefault(); }
+    public static void setTextLocale(Paint p, Locale l) {}
+    public static boolean op(Path p, Path other, j$.graphics.PathOp op) { return false; }
+    public static boolean op(Path p, Path p1, Path p2, j$.graphics.PathOp op) { return false; }
+    // --- Android 4.0-4.2 GLES20Canvas UnsupportedOperationException guards (fixes TabThumbnailView / Tab Switcher crash!) ---
+    public static boolean clipPath(Canvas c, Path p) {
+        if (c == null || p == null) return false;
+        try { return c.clipPath(p); } catch (UnsupportedOperationException e) {
+            RectF r = new RectF(); p.computeBounds(r, true);
+            return !r.isEmpty() ? c.clipRect(r) : true;
+        }
+    }
+    public static boolean clipPath(Canvas c, Path p, Region.Op op) {
+        if (c == null || p == null) return false;
+        try { return c.clipPath(p, op); } catch (UnsupportedOperationException e) {
+            if (op == Region.Op.INTERSECT || op == Region.Op.REPLACE) {
+                RectF r = new RectF(); p.computeBounds(r, true);
+                if (!r.isEmpty()) try { return c.clipRect(r, op); } catch (UnsupportedOperationException ignored) {}
+            }
+            return true;
+        }
+    }
+    public static boolean clipRect(Canvas c, float l, float t, float r, float b, Region.Op op) {
+        if (c == null) return false;
+        try { return c.clipRect(l, t, r, b, op); } catch (UnsupportedOperationException e) { return true; }
+    }
+    public static boolean clipRect(Canvas c, Rect r, Region.Op op) {
+        if (c == null || r == null) return false;
+        try { return c.clipRect(r, op); } catch (UnsupportedOperationException e) { return true; }
+    }
+    public static boolean clipRect(Canvas c, RectF r, Region.Op op) {
+        if (c == null || r == null) return false;
+        try { return c.clipRect(r, op); } catch (UnsupportedOperationException e) { return true; }
+    }
+    public static void drawPicture(Canvas c, Picture p) {
+        if (c != null && p != null) try { c.drawPicture(p); } catch (UnsupportedOperationException ignored) {}
+    }
+    public static void drawPicture(Canvas c, Picture p, Rect dst) {
+        if (c != null && p != null) try { c.drawPicture(p, dst); } catch (UnsupportedOperationException ignored) {}
+    }
+    public static void drawPicture(Canvas c, Picture p, RectF dst) {
+        if (c != null && p != null) try { c.drawPicture(p, dst); } catch (UnsupportedOperationException ignored) {}
+    }
+    @SuppressWarnings("deprecation")
+    public static void drawPosText(Canvas c, String text, float[] pos, Paint paint) {
+        if (c != null) try { c.drawPosText(text, pos, paint); } catch (UnsupportedOperationException ignored) {}
+    }
+    @SuppressWarnings("deprecation")
+    public static void drawPosText(Canvas c, char[] text, int index, int count, float[] pos, Paint paint) {
+        if (c != null) try { c.drawPosText(text, index, count, pos, paint); } catch (UnsupportedOperationException ignored) {}
+    }
+    public static void drawTextOnPath(Canvas c, String text, Path path, float hOffset, float vOffset, Paint paint) {
+        if (c != null) try { c.drawTextOnPath(text, path, hOffset, vOffset, paint); } catch (UnsupportedOperationException ignored) {}
+    }
+    public static void drawTextOnPath(Canvas c, char[] text, int index, int count, Path path, float hOffset, float vOffset, Paint paint) {
+        if (c != null) try { c.drawTextOnPath(text, index, count, path, hOffset, vOffset, paint); } catch (UnsupportedOperationException ignored) {}
+    }
+    public static void drawVertices(Canvas c, Canvas.VertexMode mode, int vertexCount, float[] verts, int vertOffset, float[] texs, int texOffset, int[] colors, int colorOffset, short[] indices, int indexOffset, int indexCount, Paint paint) {
+        if (c != null) try { c.drawVertices(mode, vertexCount, verts, vertOffset, texs, texOffset, colors, colorOffset, indices, indexOffset, indexCount, paint); } catch (UnsupportedOperationException ignored) {}
+    }
+    public static void attachToGLContext(SurfaceTexture st, int texName) {}
+    public static void detachFromGLContext(SurfaceTexture st) {}
+    public static int getAlpha(Drawable d) { return 255; }
+    public static boolean isAutoMirrored(Drawable d) { return false; }
+    public static void setAutoMirrored(Drawable d, boolean m) {}
+    public static void setColors(GradientDrawable gd, int[] colors) {
+        if (gd != null && colors != null && colors.length > 0) gd.setColor(colors[0]);
+    }
+    public static void initGradientDrawable(GradientDrawable gd) {
+        // API 15 bug: GradientDrawable.mFillPaint defaults to Color.BLACK (0xFF000000) instead of transparent
+        // until setColor() is called (fixed in API 16). Resetting to 0 fixes solid-black ButtonCompat pills!
+        if (gd != null) gd.setColor(0);
+    }
+    private static float sDensity;
+    private static float getDensity() {
+        float d = sDensity;
+        if (d <= 0f) {
+            d = android.content.res.Resources.getSystem().getDisplayMetrics().density;
+            if (d <= 0f) d = 1f;
+            sDensity = d;
+        }
+        return d;
+    }
+    private static float clampPillRadius(float r) {
+        // API 15 Skia addRoundRect clamps rx and ry independently when radius >> height/2 (e.g. 100dp),
+        // stretching pill buttons into football ovals. Clamping to 28dp keeps 56dp Search pills full semicircles!
+        float maxR = 28f * getDensity();
+        return r > maxR ? maxR : r;
+    }
+    public static void setCornerRadius(GradientDrawable gd, float radius) {
+        if (gd != null) gd.setCornerRadius(clampPillRadius(radius));
+    }
+    public static void setCornerRadii(GradientDrawable gd, float[] radii) {
+        if (gd == null) return;
+        if (radii == null) { gd.setCornerRadii(null); return; }
+        float maxR = 28f * getDensity();
+        float[] copy = new float[radii.length];
+        for (int i = 0; i < radii.length; i++) copy[i] = radii[i] > maxR ? maxR : radii[i];
+        gd.setCornerRadii(copy);
+    }
+    private static final class TranslucentDrawableWrapper extends Drawable implements Drawable.Callback {
+        private final Drawable mInner;
+        TranslucentDrawableWrapper(Drawable inner) {
+            mInner = inner;
+            mInner.setCallback(this);
+        }
+        @Override public void draw(Canvas canvas) {
+            if (!canvas.isHardwareAccelerated()) {
+                canvas.drawColor(0, android.graphics.PorterDuff.Mode.CLEAR);
+            }
+            mInner.draw(canvas);
+        }
+        @Override public void setAlpha(int alpha) { mInner.setAlpha(alpha); }
+        @Override public void setColorFilter(ColorFilter cf) { mInner.setColorFilter(cf); }
+        @Override public int getOpacity() { return android.graphics.PixelFormat.TRANSLUCENT; }
+        @Override public void setBounds(int l, int t, int r, int b) { super.setBounds(l, t, r, b); mInner.setBounds(l, t, r, b); }
+        @Override public void setBounds(Rect bounds) { super.setBounds(bounds); mInner.setBounds(bounds); }
+        @Override protected void onBoundsChange(Rect bounds) { mInner.setBounds(bounds); }
+        @Override public boolean getPadding(Rect padding) { return mInner.getPadding(padding); }
+        @Override public int getIntrinsicWidth() { return mInner.getIntrinsicWidth(); }
+        @Override public int getIntrinsicHeight() { return mInner.getIntrinsicHeight(); }
+        @Override public int getMinimumWidth() { return mInner.getMinimumWidth(); }
+        @Override public int getMinimumHeight() { return mInner.getMinimumHeight(); }
+        @Override public boolean isStateful() { return mInner.isStateful(); }
+        @Override public boolean setState(int[] stateSet) { return mInner.setState(stateSet); }
+        @Override public int[] getState() { return mInner.getState(); }
+        @Override public boolean setVisible(boolean visible, boolean restart) {
+            return super.setVisible(visible, restart) || mInner.setVisible(visible, restart);
+        }
+        @Override public void setDither(boolean dither) { mInner.setDither(dither); }
+        @Override public void setFilterBitmap(boolean filter) { mInner.setFilterBitmap(filter); }
+        @Override public Drawable mutate() { mInner.mutate(); return this; }
+        @Override public void invalidateDrawable(Drawable who) { invalidateSelf(); }
+        @Override public void scheduleDrawable(Drawable who, Runnable what, long when) { scheduleSelf(what, when); }
+        @Override public void unscheduleDrawable(Drawable who, Runnable what) { unscheduleSelf(what); }
+    }
+    public static void setBackgroundDrawable(PopupWindow pw, Drawable d) {
+        if (pw == null) return;
+        if (pw instanceof j$.widget.IcsOverlayPopupWindow || Build.VERSION.SDK_INT >= 16) {
+            pw.setBackgroundDrawable(d);
+            return;
+        }
+        Drawable src = d != null ? d : new android.graphics.drawable.ColorDrawable(0);
+        if (src instanceof TranslucentDrawableWrapper) {
+            pw.setBackgroundDrawable(src);
+        } else {
+            pw.setBackgroundDrawable(new TranslucentDrawableWrapper(src));
+        }
+    }
+
+    // --- Location / Audio / Connectivity / Uri / NFC ---
+    public static long getElapsedRealtimeNanos(Location l) { return SystemClock.elapsedRealtime() * 1000000L; }
+    public static boolean isFromMockProvider(Location l) { return false; }
+    public static void dispatchMediaKeyEvent(AudioManager am, KeyEvent ev) {}
+    public static String getProperty(AudioManager am, String key) {
+        if ("android.media.property.OUTPUT_SAMPLE_RATE".equals(key)) return "44100";
+        if ("android.media.property.OUTPUT_FRAMES_PER_BUFFER".equals(key)) return "512";
+        return null;
+    }
+    public static boolean getTimestamp(AudioTrack at, j$.media.AudioTimestamp ts) { return false; }
+    public static boolean isActiveNetworkMetered(ConnectivityManager cm) { return false; }
+    public static Uri normalizeScheme(Uri u) { return u; }
+    public static NdefMessage newNdefMessage(NdefRecord first, NdefRecord[] rest) {
+        NdefRecord[] all = new NdefRecord[1 + (rest != null ? rest.length : 0)];
+        all[0] = first;
+        if (rest != null) System.arraycopy(rest, 0, all, 1, rest.length);
+        return new NdefMessage(all);
+    }
+    public static Uri toUri(NdefRecord r) { return null; }
+    public static void disableReaderMode(NfcAdapter a, Activity act) {}
+    public static void enableReaderMode(NfcAdapter a, Activity act, j$.nfc.NfcReaderCallback cb, int flags, Bundle extras) {}
+
+    // --- OS / Bundle / HandlerThread / Looper / PFD / Process / StatFs / SystemClock / Text ---
+    public static IBinder getBinder(Bundle b, String key) { return null; }
+    public static void putBinder(Bundle b, String key, IBinder binder) {}
+    public static boolean quitSafely(HandlerThread ht) { return ht != null && ht.quit(); }
+    public static void quitSafely(Looper l) { if (l != null) l.quit(); }
+    public static boolean canDetectErrors(ParcelFileDescriptor pfd) { return false; }
+    public static void checkError(ParcelFileDescriptor pfd) {}
+    public static j$.os.UserHandle myUserHandle() { return j$.os.UserHandle.OWNER; }
+    @SuppressWarnings("deprecation")
+    public static long getAvailableBlocksLong(StatFs sf) { return sf != null ? (long) sf.getAvailableBlocks() : 0L; }
+    @SuppressWarnings("deprecation")
+    public static long getBlockCountLong(StatFs sf) { return sf != null ? (long) sf.getBlockCount() : 0L; }
+    @SuppressWarnings("deprecation")
+    public static long getBlockSizeLong(StatFs sf) { return sf != null ? (long) sf.getBlockSize() : 4096L; }
+    public static long getAvailableBytes(StatFs sf) { return getAvailableBlocksLong(sf) * getBlockSizeLong(sf); }
+    public static long getTotalBytes(StatFs sf) { return getBlockCountLong(sf) * getBlockSizeLong(sf); }
+    public static long elapsedRealtimeNanos() { return SystemClock.elapsedRealtime() * 1000000L; }
+    public static int getLayoutDirectionFromLocale(Locale l) { return 0; }
+    public static String getBestDateTimePattern(Locale l, String skeleton) { return skeleton != null ? skeleton : "yyyy-MM-dd"; }
+
+    // --- View / Display / Gravity / InputDevice / ViewGroup / ViewTreeObserver / Window ---
+    public static boolean isVisible(ActionProvider ap) { return true; }
+    public static View onCreateActionView(ActionProvider ap, MenuItem item) { return ap != null ? ap.onCreateActionView() : null; }
+    public static boolean overridesItemVisibility(ActionProvider ap) { return false; }
+    public static void setVisibilityListener(ActionProvider ap, j$.view.ActionProviderVisibilityListener l) {}
+    public static void applyOverrideConfiguration(ContextThemeWrapper ctw, Configuration cfg) {}
+    public static int getFlags(Display d) { return 0; }
+    public static String getName(Display d) { return "Built-in Screen"; }
+    public static void getRealMetrics(Display d, DisplayMetrics dm) { if (d != null) d.getMetrics(dm); }
+    public static void getRealSize(Display d, Point p) { if (d != null) d.getSize(p); }
+    public static void apply(int g, int w, int h, Rect container, Rect outRect, int layoutDir) {
+        Gravity.apply(g & ~0x00800000, w, h, container, outRect);
+    }
+    public static float getResolution(InputDevice.MotionRange r) { return 0f; }
+    public static int getProductId(InputDevice d) { return 0; }
+    public static int getVendorId(InputDevice d) { return 0; }
+    public static boolean[] hasKeys(InputDevice d, int[] keys) { return new boolean[keys != null ? keys.length : 0]; }
+    public static boolean isVirtual(InputDevice d) { return false; }
+    public static boolean isFromSource(InputEvent e, int source) { return e != null && ((e.getSource() & source) == source); }
+    public static j$.view.accessibility.AccessibilityNodeProvider getAccessibilityNodeProvider(View.AccessibilityDelegate d, View v) { return null; }
+    public static j$.view.accessibility.AccessibilityNodeProvider getAccessibilityNodeProvider(View v) { return null; }
+    public static boolean performAccessibilityAction(View.AccessibilityDelegate d, View v, int a, Bundle b) { return false; }
+    public static boolean performAccessibilityAction(View v, int a, Bundle b) { return false; }
+    public static void announceForAccessibility(View v, CharSequence t) {}
+    public static void cancelPendingInputEvents(View v) {}
+    public static int generateViewId() { return sNextViewId.incrementAndGet(); }
+    public static int getAccessibilityLiveRegion(View v) { return 0; }
+    public static float getCameraDistance(View v) { return 1280f; }
+    public static Rect getClipBounds(View v) { return null; }
+    public static Display getDisplay(View v) {
+        if (v == null || v.getContext() == null) return null;
+        WindowManager wm = (WindowManager) v.getContext().getSystemService(Context.WINDOW_SERVICE);
+        return wm != null ? wm.getDefaultDisplay() : null;
+    }
+    public static boolean getFitsSystemWindows(View v) { return false; }
+    public static int getImportantForAccessibility(View v) { return 0; }
+    public static int getLayoutDirection(View v) { return 0; }
+    public static int getMinimumHeight(View v) { return 0; }
+    public static int getMinimumWidth(View v) { return 0; }
+    public static j$.view.ViewOverlay getOverlay(View v) { return new j$.view.ViewOverlay(); }
+    public static j$.view.ViewGroupOverlay getOverlay(ViewGroup vg) { return new j$.view.ViewGroupOverlay(); }
+    public static int getPaddingEnd(View v) { return v != null ? v.getPaddingRight() : 0; }
+    public static int getPaddingStart(View v) { return v != null ? v.getPaddingLeft() : 0; }
+    public static ViewParent getParentForAccessibility(View v) { return v != null ? v.getParent() : null; }
+    public static int getTextAlignment(View v) { return 0; }
+    public static int getTextDirection(View v) { return 0; }
+    public static j$.view.WindowId getWindowId(View v) { return new j$.view.WindowId(); }
+    public static int getWindowSystemUiVisibility(View v) { return v != null ? v.getSystemUiVisibility() : 0; }
+    public static boolean hasOverlappingRendering(View v) { return true; }
+    public static boolean hasTransientState(View v) { return false; }
+    public static boolean isAttachedToWindow(View v) { return v != null && v.getWindowToken() != null; }
+    public static boolean isInLayout(View v) { return false; }
+    public static boolean isLaidOut(View v) { return v != null && (v.getWidth() > 0 || v.getHeight() > 0); }
+    public static boolean isPaddingRelative(View v) { return false; }
+    public static void postInvalidateOnAnimation(View v) { if (v != null) v.postInvalidate(); }
+    public static void postOnAnimation(View v, Runnable r) { if (v != null) v.postDelayed(r, 16L); }
+    public static void postOnAnimationDelayed(View v, Runnable r, long d) { if (v != null) v.postDelayed(r, d); }
+    public static void requestFitSystemWindows(View v) {}
+    public static void setAccessibilityLiveRegion(View v, int m) {}
+    @SuppressWarnings("deprecation")
+    public static void setBackground(View v, Drawable d) { if (v != null) v.setBackgroundDrawable(d); }
+    public static void setClipBounds(View v, Rect r) {}
+    public static void setHasTransientState(View v, boolean b) {}
+    public static void setImportantForAccessibility(View v, int m) {}
+    public static void setLabelFor(View v, int id) {}
+    public static void setLayoutDirection(View v, int d) {}
+    public static void setPaddingRelative(View v, int s, int t, int e, int b) { if (v != null) v.setPadding(s, t, e, b); }
+    public static void setTextAlignment(View v, int a) {}
+    public static void setTextDirection(View v, int d) {}
+    public static int getLayoutDirection(ViewGroup.MarginLayoutParams lp) { return 0; }
+    public static int getMarginEnd(ViewGroup.MarginLayoutParams lp) { return lp != null ? lp.rightMargin : 0; }
+    public static int getMarginStart(ViewGroup.MarginLayoutParams lp) { return lp != null ? lp.leftMargin : 0; }
+    public static void resolveLayoutDirection(ViewGroup.MarginLayoutParams lp, int d) {}
+    public static void setMarginEnd(ViewGroup.MarginLayoutParams lp, int e) { if (lp != null) lp.rightMargin = e; }
+    public static void setMarginStart(ViewGroup.MarginLayoutParams lp, int s) { if (lp != null) lp.leftMargin = s; }
+    public static boolean getClipChildren(ViewGroup vg) { return true; }
+    public static int getLayoutMode(ViewGroup vg) { return 0; }
+    public static void notifySubtreeAccessibilityStateChanged(ViewParent vp, View c, View s, int t) {}
+    public static void onRtlPropertiesChanged(ViewGroup vg, int d) {}
+    public static void onWindowSystemUiVisibilityChanged(ViewGroup vg, int v) {}
+    public static ViewPropertyAnimator setUpdateListener(ViewPropertyAnimator a, ValueAnimator.AnimatorUpdateListener l) { return a; }
+    public static ViewPropertyAnimator withEndAction(final ViewPropertyAnimator a, final Runnable r) {
+        if (a != null && r != null) {
+            a.setListener(new AnimatorListenerAdapter() {
+                private boolean mDone;
+                @Override public void onAnimationCancel(Animator anim) {
+                    mDone = true;
+                    a.setListener(null);
+                }
+                @Override public void onAnimationEnd(Animator anim) {
+                    if (!mDone) {
+                        mDone = true;
+                        a.setListener(null);
+                        r.run();
+                    }
+                }
+            });
+        }
+        return a;
+    }
+    public static ViewPropertyAnimator withStartAction(final ViewPropertyAnimator a, final Runnable r) {
+        if (a != null && r != null) {
+            a.setListener(new AnimatorListenerAdapter() {
+                private boolean mStarted;
+                @Override public void onAnimationStart(Animator anim) {
+                    if (!mStarted) {
+                        mStarted = true;
+                        a.setListener(null);
+                        r.run();
+                    }
+                }
+                @Override public void onAnimationCancel(Animator anim) {
+                    mStarted = true;
+                    a.setListener(null);
+                }
+            });
+        }
+        return a;
+    }
+    public static void setLayoutInflater(ViewStub vs, LayoutInflater li) {}
+    public static void addOnDrawListener(ViewTreeObserver vto, j$.view.OnDrawListener l) {}
+    public static void removeOnDrawListener(ViewTreeObserver vto, j$.view.OnDrawListener l) {}
+    public static void addOnWindowFocusChangeListener(ViewTreeObserver vto, j$.view.OnWindowFocusChangeListener l) {}
+    public static void removeOnWindowFocusChangeListener(ViewTreeObserver vto, j$.view.OnWindowFocusChangeListener l) {}
+    @SuppressWarnings("deprecation")
+    public static void removeOnGlobalLayoutListener(ViewTreeObserver vto, ViewTreeObserver.OnGlobalLayoutListener l) {
+        if (vto != null) vto.removeGlobalOnLayoutListener(l);
+    }
+    public static void setLocalFocus(Window w, boolean hasFocus, boolean inTouchMode) {}
+
+    // --- AccessibilityEvent / AccessibilityManager / AccessibilityNodeInfo / AccessibilityRecord ---
+    public static int getContentChangeTypes(AccessibilityEvent e) { return 0; }
+    public static void setAction(AccessibilityEvent e, int a) {}
+    public static void setContentChangeTypes(AccessibilityEvent e, int t) {}
+    public static void setMovementGranularity(AccessibilityEvent e, int g) {}
+    public static boolean addTouchExplorationStateChangeListener(AccessibilityManager am, j$.view.accessibility.TouchExplorationStateChangeListener l) { return false; }
+    public static boolean removeTouchExplorationStateChangeListener(AccessibilityManager am, j$.view.accessibility.TouchExplorationStateChangeListener l) { return false; }
+    public static void addChild(AccessibilityNodeInfo n, View r, int id) { if (n != null && r != null) n.addChild(r); }
+    public static boolean canOpenPopup(AccessibilityNodeInfo n) { return false; }
+    public static j$.view.accessibility.CollectionInfo getCollectionInfo(AccessibilityNodeInfo n) { return null; }
+    public static j$.view.accessibility.CollectionItemInfo getCollectionItemInfo(AccessibilityNodeInfo n) { return null; }
+    public static Bundle getExtras(AccessibilityNodeInfo n) { return new Bundle(); }
+    public static int getInputType(AccessibilityNodeInfo n) { return 0; }
+    public static int getLiveRegion(AccessibilityNodeInfo n) { return 0; }
+    public static int getMovementGranularities(AccessibilityNodeInfo n) { return 0; }
+    public static j$.view.accessibility.RangeInfo getRangeInfo(AccessibilityNodeInfo n) { return null; }
+    public static int getTextSelectionEnd(AccessibilityNodeInfo n) { return -1; }
+    public static int getTextSelectionStart(AccessibilityNodeInfo n) { return -1; }
+    public static String getViewIdResourceName(AccessibilityNodeInfo n) { return null; }
+    public static boolean isContentInvalid(AccessibilityNodeInfo n) { return false; }
+    public static boolean isDismissable(AccessibilityNodeInfo n) { return false; }
+    public static boolean isEditable(AccessibilityNodeInfo n) { return false; }
+    public static boolean isMultiLine(AccessibilityNodeInfo n) { return false; }
+    public static boolean isVisibleToUser(AccessibilityNodeInfo n) { return true; }
+    public static AccessibilityNodeInfo obtain(View r, int id) { return AccessibilityNodeInfo.obtain(r); }
+    public static boolean performAction(AccessibilityNodeInfo n, int a, Bundle args) { return n != null && n.performAction(a); }
+    public static void setAccessibilityFocused(AccessibilityNodeInfo n, boolean b) {}
+    public static void setCanOpenPopup(AccessibilityNodeInfo n, boolean b) {}
+    public static void setCollectionInfo(AccessibilityNodeInfo n, j$.view.accessibility.CollectionInfo i) {}
+    public static void setCollectionItemInfo(AccessibilityNodeInfo n, j$.view.accessibility.CollectionItemInfo i) {}
+    public static void setContentInvalid(AccessibilityNodeInfo n, boolean b) {}
+    public static void setDismissable(AccessibilityNodeInfo n, boolean b) {}
+    public static void setEditable(AccessibilityNodeInfo n, boolean b) {}
+    public static void setInputType(AccessibilityNodeInfo n, int t) {}
+    public static void setLabelFor(AccessibilityNodeInfo n, View v) {}
+    public static void setLabeledBy(AccessibilityNodeInfo n, View v) {}
+    public static void setLiveRegion(AccessibilityNodeInfo n, int m) {}
+    public static void setMovementGranularities(AccessibilityNodeInfo n, int g) {}
+    public static void setMultiLine(AccessibilityNodeInfo n, boolean b) {}
+    public static void setParent(AccessibilityNodeInfo n, View r, int id) { if (n != null && r != null) n.setParent(r); }
+    public static void setRangeInfo(AccessibilityNodeInfo n, j$.view.accessibility.RangeInfo i) {}
+    public static void setSource(AccessibilityNodeInfo n, View r, int id) { if (n != null && r != null) n.setSource(r); }
+    public static void setTextSelection(AccessibilityNodeInfo n, int s, int e) {}
+    public static void setViewIdResourceName(AccessibilityNodeInfo n, String s) {}
+    public static void setVisibleToUser(AccessibilityNodeInfo n, boolean b) {}
+    public static void setSource(AccessibilityRecord rec, View r, int id) { if (rec != null && r != null) rec.setSource(r); }
+    public static void getSentenceSuggestions(SpellCheckerSession s, TextInfo[] ti, int l) {}
+
+    // --- Widgets (AbsListView, AutoCompleteTextView, CheckedTextView, ImageView, LinearLayout, PopupMenu, PopupWindow, RelativeLayout, RemoteViews, Spinner, TextView) ---
+    public static boolean canScrollList(AbsListView lv, int dir) { return lv != null && lv.getChildCount() > 0; }
+    public static void scrollListBy(AbsListView lv, int y) { if (lv != null) lv.smoothScrollBy(y, 0); }
+    public static void setOnDismissListener(AutoCompleteTextView v, j$.widget.AutoCompleteOnDismissListener l) {}
+    public static void setText(AutoCompleteTextView v, CharSequence t, boolean filter) { if (v != null) v.setText(t); }
+    public static Drawable getCheckMarkDrawable(CheckedTextView v) { return null; }
+    public static int getMaxHeight(ImageView v) { return Integer.MAX_VALUE; }
+    public static int getMaxWidth(ImageView v) { return Integer.MAX_VALUE; }
+    @SuppressWarnings("deprecation")
+    public static void setImageAlpha(ImageView v, int alpha) { if (v != null) v.setAlpha(alpha); }
+    public static LinearLayout.LayoutParams newLinearLayoutParams(LinearLayout.LayoutParams src) {
+        if (src == null) return new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(src.width, src.height, src.weight);
+        lp.gravity = src.gravity;
+        lp.setMargins(src.leftMargin, src.topMargin, src.rightMargin, src.bottomMargin);
+        return lp;
+    }
+    public static PopupMenu newPopupMenu(Context c, View anchor, int gravity) { return new PopupMenu(c, anchor); }
+    public static void showAsDropDown(PopupWindow pw, View anchor, int xoff, int yoff, int gravity) {
+        if (pw != null) pw.showAsDropDown(anchor, xoff, yoff);
+    }
+    public static void removeRule(RelativeLayout.LayoutParams lp, int verb) { if (lp != null) lp.addRule(verb, 0); }
+    public static RemoteViews newRemoteViews(RemoteViews land, RemoteViews port) { return port != null ? port : land; }
+    public static void setViewPadding(RemoteViews rv, int id, int l, int t, int r, int b) {}
+    public static int getDropDownHorizontalOffset(Spinner s) { return 0; }
+    public static int getDropDownVerticalOffset(Spinner s) { return 0; }
+    public static int getDropDownWidth(Spinner s) { return ViewGroup.LayoutParams.WRAP_CONTENT; }
+    public static Drawable getPopupBackground(Spinner s) { return null; }
+    public static void setDropDownHorizontalOffset(Spinner s, int px) {}
+    public static void setDropDownVerticalOffset(Spinner s, int px) {}
+    public static void setDropDownWidth(Spinner s, int px) {}
+    public static void setPopupBackgroundDrawable(Spinner s, Drawable d) {}
+    public static Drawable[] getCompoundDrawablesRelative(TextView tv) { return tv != null ? tv.getCompoundDrawables() : new Drawable[4]; }
+    public static int getHighlightColor(TextView tv) { return 0x6633B5E5; }
+    public static boolean getIncludeFontPadding(TextView tv) { return true; }
+    public static float getLineSpacingExtra(TextView tv) { return 0f; }
+    public static float getLineSpacingMultiplier(TextView tv) { return 1f; }
+    public static int getMaxLines(TextView tv) { return Integer.MAX_VALUE; }
+    public static int getMinHeight(TextView tv) { return 0; }
+    public static int getMinLines(TextView tv) { return 0; }
+    public static int getMinWidth(TextView tv) { return 0; }
+    public static void setCompoundDrawablesRelative(TextView tv, Drawable s, Drawable t, Drawable e, Drawable b) {
+        if (tv != null) tv.setCompoundDrawables(s, t, e, b);
+    }
+    public static void setCompoundDrawablesRelativeWithIntrinsicBounds(TextView tv, int s, int t, int e, int b) {
+        if (tv != null) tv.setCompoundDrawablesWithIntrinsicBounds(s, t, e, b);
+    }
+    public static void setCompoundDrawablesRelativeWithIntrinsicBounds(TextView tv, Drawable s, Drawable t, Drawable e, Drawable b) {
+        if (tv != null) tv.setCompoundDrawablesWithIntrinsicBounds(s, t, e, b);
+    }
+    public static void setTextLocale(TextView tv, Locale l) {}
+
+    // --- Process name via /proc/self/cmdline (cached; ActivityThread.currentProcessName was added in API 18!) ---
+    private static volatile String sProcName;
+    public static String getProcessName() {
+        String cached = sProcName;
+        if (cached != null) return cached;
+        java.io.FileInputStream fis = null;
+        try {
+            fis = new java.io.FileInputStream("/proc/self/cmdline");
+            byte[] buf = new byte[256];
+            int n = fis.read(buf);
+            if (n > 0) {
+                int len = 0;
+                while (len < n && buf[len] != 0) len++;
+                if (len > 0) {
+                    cached = new String(buf, 0, len, "UTF-8").trim();
+                    sProcName = cached;
+                    return cached;
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (fis != null) try { fis.close(); } catch (Throwable ignored) {}
+        }
+        return "com.androidics.chrome";
+    }
+
+    // --- Large-stack background Looper & Thread for ICS Dalvik (default 12KB stack causes Litho/Rx StackOverflowError!) ---
+    public static Looper createBigStackLooper(final String name, final int priority) {
+        final Looper[] holder = new Looper[1];
+        Thread t = new Thread(null, new Runnable() {
+            @Override public void run() {
+                try { android.os.Process.setThreadPriority(priority); } catch (Throwable ignored) {}
+                Looper.prepare();
+                synchronized (holder) {
+                    holder[0] = Looper.myLooper();
+                    holder.notifyAll();
+                }
+                Looper.loop();
+            }
+        }, name != null ? name : "IcsBigStackLooper", 262144L);
+        t.start();
+        synchronized (holder) {
+            while (holder[0] == null) {
+                try { holder.wait(); } catch (InterruptedException ignored) {}
+            }
+        }
+        return holder[0];
+    }
+
+    public static Thread newBigStackThread(Runnable r, String name) {
+        return new Thread(null, r, name != null ? name : "IcsBigStackWorker", 262144L);
+    }
+
+    private static volatile java.util.concurrent.ExecutorService sBigStackExecutor;
+    public static void runFutureTaskOnBigStack(final java.util.concurrent.FutureTask<?> task) {
+        if (task == null) return;
+        // Android 5.0+ ART already has a 1MB main-thread stack; only offload on Dalvik (API < 21)!
+        if (Build.VERSION.SDK_INT < 21 && Looper.myLooper() == Looper.getMainLooper()) {
+            if (sBigStackExecutor == null) {
+                synchronized (AndroidIcsCompat.class) {
+                    if (sBigStackExecutor == null) {
+                        sBigStackExecutor = java.util.concurrent.Executors.newSingleThreadExecutor(new java.util.concurrent.ThreadFactory() {
+                            @Override public Thread newThread(Runnable r) {
+                                Thread t = new Thread(null, r, "IcsLithoBigStack", 262144L);
+                                t.setDaemon(true);
+                                return t;
+                            }
+                        });
+                    }
+                }
+            }
+            try {
+                sBigStackExecutor.submit(task).get();
+                return;
+            } catch (Throwable ignored) {}
+        }
+        task.run();
+    }
+
+    // --- API 21 Locale.Builder replacement for LocaleUtils.getDefaultLocaleListString ---
+    public static Locale replaceLocaleLanguage(Locale loc, String newLang) {
+        if (loc == null) return new Locale(newLang != null ? newLang : "en");
+        return new Locale(newLang != null ? newLang : loc.getLanguage(), loc.getCountry(), loc.getVariant());
+    }
+
+    // --- API 26 android.icu.text.ListFormatter replacement ---
+    public static String formatList(java.util.Collection<?> items) {
+        if (items == null || items.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        int i = 0;
+        for (Object o : items) {
+            if (i > 0) sb.append(", ");
+            sb.append(o != null ? o.toString() : "");
+            i++;
+        }
+        return sb.toString();
+    }
+
+    // --- Fix Hub pane switcher pill (res/mTU.xml shape without <solid> fails PorterDuff.Mode.SRC on API 15 -> solid black!) ---
+    public static void setHubPillBgColor(View view, int color) {
+        if (view == null) return;
+        Drawable bg = view.getBackground();
+        if (bg instanceof GradientDrawable) {
+            GradientDrawable gd = (GradientDrawable) bg.mutate();
+            gd.setColor(color);
+            gd.setColorFilter(null);
+            view.invalidate();
+        } else if (bg != null) {
+            bg.mutate().setColorFilter(new android.graphics.PorterDuffColorFilter(color, android.graphics.PorterDuff.Mode.SRC_IN));
+            view.invalidate();
+        }
+    }
+
+    // --- Ensure SettingsActivity window & root CoordinatorLayout always have crisp opaque surface bg on ICS ---
+    public static void ensureSettingsBg(android.app.Activity activity) {
+        if (activity == null) return;
+        boolean isNight = (activity.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        int bgColor = isNight ? 0xFF131314 : 0xFFFFFFFF;
+        android.view.Window w = activity.getWindow();
+        if (w != null) {
+            w.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(bgColor));
+            View decor = w.getDecorView();
+            if (decor != null) decor.setBackgroundColor(bgColor);
+        }
+        View content = activity.findViewById(android.R.id.content);
+        if (content != null) {
+            content.setBackgroundColor(bgColor);
+            if (content instanceof ViewGroup && ((ViewGroup) content).getChildCount() > 0) {
+                View root = ((ViewGroup) content).getChildAt(0);
+                if (root != null) root.setBackgroundColor(bgColor);
+            }
+        }
+    }
+
+    // --- Legacy Camera API fallback for VideoCaptureFactory on Android 4.0-4.4 (API < 21 has no camera2!) ---
+    @SuppressWarnings("deprecation")
+    public static int getLegacyNumberOfCameras() {
+        try {
+            return android.hardware.Camera.getNumberOfCameras();
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
+    // --- Stock Chrome 138 Material 3 16dp-rounded floating card with soft translucent drop shadow for 3-dot AppMenu ---
+    public static void styleAppMenuContainer(View container) {
+        if (container == null) return;
+        float d = container.getResources().getDisplayMetrics().density;
+        boolean isNight = (container.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        int bgColor = isNight ? 0xFF28292C : 0xFFFFFFFF;
+        int rimColor = isNight ? 0x33FFFFFF : 0x1A000000;
+        float r = 16f * d;
+        int sh = Math.max(2, (int) (5f * d));
+        int shTop = Math.max(1, (int) (2f * d));
+        int strokePx = Math.max(1, (int) (0.75f * d));
+
+        GradientDrawable s1 = new GradientDrawable();
+        s1.setShape(GradientDrawable.RECTANGLE);
+        s1.setColor(0x07000000);
+        s1.setCornerRadius(r + 3f * d);
+
+        GradientDrawable s2 = new GradientDrawable();
+        s2.setShape(GradientDrawable.RECTANGLE);
+        s2.setColor(0x0C000000);
+        s2.setCornerRadius(r + 2f * d);
+
+        GradientDrawable s3 = new GradientDrawable();
+        s3.setShape(GradientDrawable.RECTANGLE);
+        s3.setColor(0x13000000);
+        s3.setCornerRadius(r + 1f * d);
+
+        GradientDrawable card = new GradientDrawable();
+        card.setShape(GradientDrawable.RECTANGLE);
+        card.setColor(bgColor);
+        card.setStroke(strokePx, rimColor);
+        card.setCornerRadius(r);
+
+        android.graphics.drawable.LayerDrawable ld = new android.graphics.drawable.LayerDrawable(
+            new Drawable[] { s1, s2, s3, card }
+        );
+        int i1 = Math.max(1, (int) (1f * d));
+        int i2 = Math.max(2, (int) (2.5f * d));
+        int i3 = Math.max(3, (int) (4f * d));
+        ld.setLayerInset(0, 0, i1, 0, 0);
+        ld.setLayerInset(1, i1, i1, i1, i1);
+        ld.setLayerInset(2, i2, shTop, i2, i2);
+        ld.setLayerInset(3, sh, shTop, sh, sh);
+
+        container.setBackgroundDrawable(ld);
+        int padV = (int) (4f * d);
+        container.setPadding(sh + strokePx, shTop + padV, sh + strokePx, sh + padV);
+        if (container instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) container;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                View ch = vg.getChildAt(i);
+                if (ch instanceof android.widget.ListView) {
+                    android.widget.ListView lv = (android.widget.ListView) ch;
+                    lv.setBackgroundDrawable(null);
+                    lv.setCacheColorHint(0);
+                    lv.setFadingEdgeLength(0);
+                    lv.setVerticalScrollBarEnabled(false);
+                }
+            }
+        }
+    }
+
+    // --- Scale rasterized 2x mdpi vector (e.g. Tab Group 3-dot icon) to crisp 20dp inside 48dp scaleType=CENTER button ---
+    private static java.lang.ref.WeakReference<android.graphics.Bitmap> sTabGroupSrcRef;
+    private static android.graphics.Bitmap sTabGroupScaledBmp;
+    private static int sTabGroupScaledSz;
+    public static void setTabGroupActionDrawable(android.widget.ImageView iv, Drawable dr) {
+        if (iv == null) return;
+        try {
+            if (dr instanceof android.graphics.drawable.BitmapDrawable) {
+                android.graphics.Bitmap bmp = ((android.graphics.drawable.BitmapDrawable) dr).getBitmap();
+                if (bmp != null) {
+                    int sz = Math.max(16, (int) (20f * iv.getResources().getDisplayMetrics().density + 0.5f));
+                    if (bmp.getWidth() > sz || bmp.getHeight() > sz || dr.getIntrinsicWidth() > sz) {
+                        android.graphics.Bitmap scaled = null;
+                        synchronized (AndroidIcsCompat.class) {
+                            if (sTabGroupSrcRef != null && sTabGroupSrcRef.get() == bmp && sTabGroupScaledSz == sz
+                                    && sTabGroupScaledBmp != null && !sTabGroupScaledBmp.isRecycled()) {
+                                scaled = sTabGroupScaledBmp;
+                            } else {
+                                scaled = android.graphics.Bitmap.createScaledBitmap(bmp, sz, sz, true);
+                                sTabGroupSrcRef = new java.lang.ref.WeakReference<android.graphics.Bitmap>(bmp);
+                                sTabGroupScaledBmp = scaled;
+                                sTabGroupScaledSz = sz;
+                            }
+                        }
+                        iv.setImageBitmap(scaled);
+                        return;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        iv.setImageDrawable(dr);
+    }
+
+    // --- Resolve ConstraintLayout$LayoutParams start/end constraints on Android 4.0-4.1 (API < 17) ---
+    // ViewGroup.resolveLayoutDirection() was added in API 17; without this, ConstraintLayout leaves all
+    // layout_constraintStart_*/End_* unresolved (-1) and stacks children at x=0 (e.g. "Inactive tabs (4)" card)!
+    private static Class<?> sClLpClass;
+    private static java.lang.reflect.Method sClResolveMethod;
+    public static void resolveChildrenLayoutDirection(ViewGroup vg) {
+        if (vg == null || android.os.Build.VERSION.SDK_INT >= 17) return;
+        int n = vg.getChildCount();
+        for (int i = 0; i < n; i++) {
+            View ch = vg.getChildAt(i);
+            if (ch == null) continue;
+            ViewGroup.LayoutParams lp = ch.getLayoutParams();
+            if (lp == null) continue;
+            try {
+                Class<?> c = lp.getClass();
+                java.lang.reflect.Method m = (c == sClLpClass) ? sClResolveMethod : null;
+                if (m == null) {
+                    m = c.getMethod("resolveLayoutDirection", int.class);
+                    sClLpClass = c;
+                    sClResolveMethod = m;
+                }
+                m.invoke(lp, 0);
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    // --- Real ViewOutlineProvider + setClipToOutline rounded corners on Android 4.0 (API 15) ---
+    private static final class OutlineState {
+        j$.view.ViewOutlineProvider provider;
+        boolean clip;
+        boolean layoutListenerAttached;
+        boolean preDrawAttached;
+        int lastW = -1, lastH = -1, lastMask = -1;
+        float lastRadius = -1f;
+        Drawable lastBg;
+    }
+    private static final java.util.WeakHashMap<View, OutlineState> sOutlines = new java.util.WeakHashMap<View, OutlineState>();
+
+    private static OutlineState getOrCreateOutlineState(View v) {
+        synchronized (sOutlines) {
+            OutlineState st = sOutlines.get(v);
+            if (st == null) {
+                st = new OutlineState();
+                sOutlines.put(v, st);
+            }
+            return st;
+        }
+    }
+
+    private static void ensureOutlineListeners(View v, final OutlineState st) {
+        if (!st.layoutListenerAttached) {
+            st.layoutListenerAttached = true;
+            v.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+                @Override public void onLayoutChange(View view, int l, int t, int r, int b, int ol, int ot, int orr, int ob) {
+                    if (st.clip && st.provider != null) applyRoundedOutline(view, st);
+                }
+            });
+        }
+        if (!st.preDrawAttached && v.getBackground() instanceof android.graphics.drawable.ColorDrawable) {
+            final android.view.ViewTreeObserver vto = v.getViewTreeObserver();
+            if (vto != null && vto.isAlive()) {
+                st.preDrawAttached = true;
+                final java.lang.ref.WeakReference<View> viewRef = new java.lang.ref.WeakReference<View>(v);
+                vto.addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener() {
+                    @Override public boolean onPreDraw() {
+                        View vw = viewRef.get();
+                        boolean remove = (vw == null || !st.clip || st.provider == null);
+                        if (!remove) {
+                            if (vw.getBackground() instanceof android.graphics.drawable.ColorDrawable) {
+                                applyRoundedOutline(vw, st);
+                            }
+                            if (!(vw.getBackground() instanceof android.graphics.drawable.ColorDrawable) || vw.getWindowToken() == null) {
+                                remove = true;
+                            }
+                        }
+                        if (remove) {
+                            st.preDrawAttached = false;
+                            android.view.ViewTreeObserver cur = (vw != null) ? vw.getViewTreeObserver() : vto;
+                            if (cur != null && cur.isAlive()) {
+                                cur.removeOnPreDrawListener(this);
+                            } else if (vto.isAlive()) {
+                                vto.removeOnPreDrawListener(this);
+                            }
+                        }
+                        return true;
+                    }
+                });
+            }
+        }
+    }
+
+    public static boolean getClipToOutline(View v) {
+        if (v == null) return false;
+        synchronized (sOutlines) {
+            OutlineState st = sOutlines.get(v);
+            return st != null && st.clip;
+        }
+    }
+
+    public static j$.view.ViewOutlineProvider getOutlineProvider(View v) {
+        if (v == null) return j$.view.ViewOutlineProvider.BACKGROUND;
+        synchronized (sOutlines) {
+            OutlineState st = sOutlines.get(v);
+            return (st != null && st.provider != null) ? st.provider : j$.view.ViewOutlineProvider.BACKGROUND;
+        }
+    }
+
+    public static void setOutlineProvider(View v, j$.view.ViewOutlineProvider p) {
+        if (v == null) return;
+        OutlineState st = getOrCreateOutlineState(v);
+        st.provider = p;
+        if (st.clip && p != null) {
+            applyRoundedOutline(v, st);
+            ensureOutlineListeners(v, st);
+        }
+    }
+
+    public static void setClipToOutline(View v, boolean clip) {
+        if (v == null) return;
+        OutlineState st = getOrCreateOutlineState(v);
+        st.clip = clip;
+        if (clip && st.provider != null) {
+            applyRoundedOutline(v, st);
+            ensureOutlineListeners(v, st);
+        }
+    }
+
+    public static void invalidateOutline(View v) {
+        if (v == null) return;
+        OutlineState st;
+        synchronized (sOutlines) { st = sOutlines.get(v); }
+        if (st != null && st.clip && st.provider != null) applyRoundedOutline(v, st);
+    }
+
+    private static void applyRoundedOutline(View v, OutlineState st) {
+        try {
+            j$.graphics.Outline out = new j$.graphics.Outline();
+            st.provider.getOutline(v, out);
+            if (!out.mHasRoundRect || out.mRadius <= 0f) return;
+            float r = clampPillRadius(out.mRadius);
+            int w = v.getWidth();
+            int h = v.getHeight();
+            boolean roundL = (out.mLeft >= 0);
+            boolean roundT = (out.mTop >= 0);
+            boolean roundR = (w <= 0 || out.mRight <= w);
+            boolean roundB = (h <= 0 || out.mBottom <= h);
+            int mask = (roundL ? 1 : 0) | (roundT ? 2 : 0) | (roundR ? 4 : 0) | (roundB ? 8 : 0);
+            Drawable bg = v.getBackground();
+            if (bg == st.lastBg && w == st.lastW && h == st.lastH && mask == st.lastMask && r == st.lastRadius) {
+                return;
+            }
+            float tl = (roundL && roundT) ? r : 0f;
+            float tr = (roundR && roundT) ? r : 0f;
+            float br = (roundR && roundB) ? r : 0f;
+            float bl = (roundL && roundB) ? r : 0f;
+            float[] radii = new float[] { tl, tl, tr, tr, br, br, bl, bl };
+            if (bg instanceof android.graphics.drawable.ColorDrawable) {
+                int color = ((android.graphics.drawable.ColorDrawable) bg).getColor();
+                GradientDrawable gd = new GradientDrawable();
+                gd.setShape(GradientDrawable.RECTANGLE);
+                gd.setColor(color);
+                gd.setCornerRadii(radii);
+                v.setBackgroundDrawable(gd);
+                st.lastBg = gd;
+            } else if (bg instanceof GradientDrawable) {
+                Drawable m = bg.mutate();
+                ((GradientDrawable) m).setCornerRadii(radii);
+                st.lastBg = m;
+            } else {
+                st.lastBg = bg;
+            }
+            st.lastW = w; st.lastH = h; st.lastMask = mask; st.lastRadius = r;
+        } catch (Throwable ignored) {}
+    }
+
+    // --- Enable native Skia clipPath on small rounded views (e.g. TabThumbnailView) on Android 4.0-4.2 ---
+    public static void enableSoftwareClipPath(View v) {
+        if (v != null && android.os.Build.VERSION.SDK_INT < 18) {
+            try { v.setLayerType(View.LAYER_TYPE_SOFTWARE, null); } catch (Throwable ignored) {}
+        }
+    }
+
+    // --- API 24/26 Animator helpers for QJ6.smali ---
+    public static long getTotalDuration(android.animation.Animator a) {
+        if (a == null) return 0L;
+        long d = a.getDuration();
+        if (d < 0L) return -1L;
+        return a.getStartDelay() + d;
+    }
+    public static void setCurrentPlayTime(android.animation.AnimatorSet set, long playTime) {
+        if (set == null) return;
+        try {
+            java.util.ArrayList<android.animation.Animator> kids = set.getChildAnimations();
+            if (kids != null) {
+                for (int i = 0; i < kids.size(); i++) {
+                    android.animation.Animator c = kids.get(i);
+                    if (c instanceof android.animation.ValueAnimator) {
+                        ((android.animation.ValueAnimator) c).setCurrentPlayTime(playTime);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+}
+""")
+
+# 8b. In-Activity DecorView Overlay PopupWindow for Android 4.0 (eliminates SurfaceFlinger black corners on 3-dot Menu & IPH tooltips!)
+add("j$/widget/IcsOverlayPopupWindow.java", """
+package j$.widget;
+
+import android.content.Context;
+import android.graphics.drawable.Drawable;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewParent;
+import android.widget.FrameLayout;
+import android.widget.PopupWindow;
+
+public class IcsOverlayPopupWindow extends PopupWindow {
+    private final Context mCtx;
+    private View mContent;
+    private Drawable mBg;
+    private int mW = ViewGroup.LayoutParams.WRAP_CONTENT;
+    private int mH = ViewGroup.LayoutParams.WRAP_CONTENT;
+    private boolean mFocus;
+    private boolean mOutsideTouch;
+    private View.OnTouchListener mTouchInterceptor;
+    private OnDismissListener mDismissListener;
+    private boolean mShowing;
+    private boolean mUsingSuper;
+    private ViewGroup mDecorHost;
+    private OverlayRoot mOverlayRoot;
+    private FrameLayout mCardHost;
+
+    public IcsOverlayPopupWindow(Context ctx) {
+        super(ctx);
+        mCtx = ctx;
+    }
+
+    @Override public void setContentView(View contentView) {
+        mContent = contentView;
+        super.setContentView(contentView);
+    }
+    @Override public View getContentView() { return mContent; }
+
+    @Override public void setBackgroundDrawable(Drawable background) {
+        mBg = background;
+        super.setBackgroundDrawable(background);
+        if (mCardHost != null) mCardHost.setBackgroundDrawable(background);
+    }
+    @Override public Drawable getBackground() { return mBg; }
+
+    @Override public void setWidth(int width) { mW = width; super.setWidth(width); }
+    @Override public int getWidth() { return mW; }
+    @Override public void setHeight(int height) { mH = height; super.setHeight(height); }
+    @Override public int getHeight() { return mH; }
+
+    @Override public void setFocusable(boolean focusable) { mFocus = focusable; super.setFocusable(focusable); }
+    @Override public boolean isFocusable() { return mFocus; }
+    @Override public void setOutsideTouchable(boolean touchable) { mOutsideTouch = touchable; super.setOutsideTouchable(touchable); }
+    @Override public boolean isOutsideTouchable() { return mOutsideTouch; }
+
+    @Override public void setTouchInterceptor(View.OnTouchListener l) { mTouchInterceptor = l; super.setTouchInterceptor(l); }
+    @Override public void setOnDismissListener(OnDismissListener onDismissListener) {
+        mDismissListener = onDismissListener;
+        super.setOnDismissListener(onDismissListener);
+    }
+
+    @Override public boolean isShowing() {
+        return mUsingSuper ? super.isShowing() : mShowing;
+    }
+
+    private final class OverlayRoot extends FrameLayout {
+        OverlayRoot(Context c) {
+            super(c);
+        }
+        @Override public boolean dispatchTouchEvent(MotionEvent ev) {
+            if (mCardHost != null) {
+                float x = ev.getX();
+                float y = ev.getY();
+                boolean inside = x >= mCardHost.getLeft() && x <= mCardHost.getRight()
+                              && y >= mCardHost.getTop()  && y <= mCardHost.getBottom();
+                if (mTouchInterceptor != null) {
+                    MotionEvent localEv = MotionEvent.obtain(ev);
+                    localEv.offsetLocation(-mCardHost.getLeft(), -mCardHost.getTop());
+                    boolean handled = false;
+                    try { handled = mTouchInterceptor.onTouch(mCardHost, localEv); } catch (Throwable ignored) {}
+                    localEv.recycle();
+                    if (handled) return true;
+                }
+                if (inside) {
+                    return super.dispatchTouchEvent(ev);
+                }
+                if (ev.getAction() == MotionEvent.ACTION_DOWN) {
+                    if (mFocus || mOutsideTouch) {
+                        dismiss();
+                    }
+                }
+                return mFocus;
+            }
+            return super.dispatchTouchEvent(ev);
+        }
+        @Override public boolean dispatchKeyEvent(KeyEvent event) {
+            if (event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
+                if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                    return true;
+                }
+                if (event.getAction() == KeyEvent.ACTION_UP) {
+                    dismiss();
+                    return true;
+                }
+            }
+            return super.dispatchKeyEvent(event);
+        }
+    }
+
+    @Override public void showAsDropDown(View anchor) {
+        showAsDropDown(anchor, 0, 0);
+    }
+
+    @Override public void showAsDropDown(View anchor, int xoff, int yoff) {
+        if (anchor == null) return;
+        int[] loc = new int[2];
+        anchor.getLocationOnScreen(loc);
+        showAtLocation(anchor, Gravity.NO_GRAVITY, loc[0] + xoff, loc[1] + anchor.getHeight() + yoff);
+    }
+
+    @Override public void showAtLocation(View parent, int gravity, int x, int y) {
+        if (mShowing || mUsingSuper) dismiss();
+        if (parent == null || mContent == null) return;
+        View root = parent.getRootView();
+        if (!(root instanceof FrameLayout)) {
+            mUsingSuper = true;
+            super.showAtLocation(parent, gravity, x, y);
+            return;
+        }
+        mUsingSuper = false;
+        ViewGroup host = (ViewGroup) root;
+        int[] loc = new int[2];
+        host.getLocationOnScreen(loc);
+        int localX = x - loc[0];
+        int localY = y - loc[1];
+
+        ViewParent oldP = mContent.getParent();
+        if (oldP instanceof ViewGroup) {
+            ((ViewGroup) oldP).removeView(mContent);
+        }
+
+        mOverlayRoot = new OverlayRoot(mCtx);
+        mOverlayRoot.setClipChildren(false);
+        mOverlayRoot.setClipToPadding(false);
+
+        mCardHost = new FrameLayout(mCtx);
+        if (mBg != null) {
+            mCardHost.setBackgroundDrawable(mBg);
+        }
+        int cw = (mW == ViewGroup.LayoutParams.WRAP_CONTENT) ? ViewGroup.LayoutParams.WRAP_CONTENT : ViewGroup.LayoutParams.MATCH_PARENT;
+        int ch = (mH == ViewGroup.LayoutParams.WRAP_CONTENT) ? ViewGroup.LayoutParams.WRAP_CONTENT : ViewGroup.LayoutParams.MATCH_PARENT;
+        mCardHost.addView(mContent, new FrameLayout.LayoutParams(cw, ch));
+
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(mW, mH);
+        lp.gravity = Gravity.TOP | Gravity.LEFT;
+        lp.leftMargin = Math.max(0, localX);
+        lp.topMargin = Math.max(0, localY);
+        mOverlayRoot.addView(mCardHost, lp);
+
+        host.addView(mOverlayRoot, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        mDecorHost = host;
+        mShowing = true;
+        if (mFocus) {
+            mOverlayRoot.setFocusable(true);
+            mOverlayRoot.setFocusableInTouchMode(true);
+            mOverlayRoot.requestFocus();
+        }
+    }
+
+    @Override public void update(int width, int height) {
+        if (mUsingSuper) { super.update(width, height); return; }
+        if (!mShowing || mCardHost == null) return;
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) mCardHost.getLayoutParams();
+        if (lp == null) return;
+        // In PopupWindow.update(), -1 means "keep existing dimension unchanged" (NOT MATCH_PARENT!).
+        if (width >= 0 || width == ViewGroup.LayoutParams.WRAP_CONTENT) {
+            mW = width;
+            lp.width = width;
+        }
+        if (height >= 0 || height == ViewGroup.LayoutParams.WRAP_CONTENT) {
+            mH = height;
+            lp.height = height;
+        }
+        mCardHost.setLayoutParams(lp);
+        mCardHost.requestLayout();
+    }
+
+    @Override public void update(int x, int y, int width, int height, boolean force) {
+        if (mUsingSuper) { super.update(x, y, width, height, force); return; }
+        if (!mShowing || mCardHost == null || mDecorHost == null) return;
+        int[] loc = new int[2];
+        mDecorHost.getLocationOnScreen(loc);
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) mCardHost.getLayoutParams();
+        if (lp == null) return;
+        lp.leftMargin = Math.max(0, x - loc[0]);
+        lp.topMargin = Math.max(0, y - loc[1]);
+        // In PopupWindow.update(), -1 means "keep existing dimension unchanged" (NOT MATCH_PARENT!).
+        if (width >= 0 || width == ViewGroup.LayoutParams.WRAP_CONTENT) {
+            mW = width;
+            lp.width = width;
+        }
+        if (height >= 0 || height == ViewGroup.LayoutParams.WRAP_CONTENT) {
+            mH = height;
+            lp.height = height;
+        }
+        mCardHost.setLayoutParams(lp);
+        mCardHost.requestLayout();
+    }
+
+    @Override public void update(int x, int y, int width, int height) {
+        update(x, y, width, height, false);
+    }
+
+    @Override public void dismiss() {
+        if (mUsingSuper) {
+            mUsingSuper = false;
+            try { super.dismiss(); } catch (Throwable ignored) {}
+            return;
+        }
+        if (!mShowing) return;
+        mShowing = false;
+        try {
+            if (mCardHost != null && mContent != null) {
+                mCardHost.removeView(mContent);
+            }
+            if (mDecorHost != null && mOverlayRoot != null) {
+                mDecorHost.removeView(mOverlayRoot);
+            }
+        } catch (Throwable ignored) {}
+        mOverlayRoot = null;
+        mCardHost = null;
+        mDecorHost = null;
+        if (mDismissListener != null) {
+            try { mDismissListener.onDismiss(); } catch (Throwable ignored) {}
+        }
+    }
+}
+""")
+
+# 9. Compile ALL icscompat Java sources strictly against android-15.jar!
+java_files = []
+for dp, _, fns in os.walk(SRC_DIR):
+    for fn in fns:
+        if fn.endswith(".java"):
+            java_files.append(os.path.join(dp, fn))
+print(f"Total icscompat Java files to compile against android-15: {len(java_files)}")
+
+argfile = os.path.join(PROJ, "icscompat_sources.txt")
+open(argfile, "w", encoding="utf-8").write("\n".join(java_files))
+
+res = subprocess.run([
+    JAVAC, "-source", "7", "-target", "7",
+    "-bootclasspath", ANDROID_15,
+    "-encoding", "UTF-8",
+    "-d", CLS_DIR,
+    f"@{argfile}"
+], capture_output=True, text=True, encoding="cp932", errors="replace")
+if res.returncode != 0:
+    print("JAVAC ERRORS:\n", res.stderr[:6000])
+    raise SystemExit(1)
+print("javac -bootclasspath android-15.jar SUCCEEDED with 0 errors!")
+
+dex_path = os.path.join(PROJ, "icscompat.dex")
+subprocess.run([JAVA, "-Xmx1024m", "-jar", DX, "--dex", "--core-library", f"--output={dex_path}", CLS_DIR], check=True)
+
+tmp_apk = os.path.join(PROJ, "icscompat.apk")
+with zipfile.ZipFile(tmp_apk, "w") as z:
+    z.write(dex_path, "classes.dex")
+subprocess.run([JAVA, "-Xmx1024m", "-jar", APKTOOL, "d", "-f", "-r", tmp_apk, "-o", SMALI_DIR], check=True)
+print(f"=== icscompat COMPILED (DEX 035, {os.path.getsize(dex_path):,} bytes) & DISASSEMBLED CLEANLY! ===")
