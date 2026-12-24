@@ -1602,7 +1602,7 @@ static void openkkes_h264_prio_init(void) {
         unsigned long start = 0, end = 0;
         char perms[8];
         if (sscanf(line, "%lx-%lx %7s", &start, &end, perms) != 3) continue;
-        if (perms[0] != 'r' || perms[1] == 'w') continue;
+        if (perms[0] != 'r') continue;
         if (end <= start || (end - start) > 160UL * 1024UL * 1024UL) continue;
         unsigned char *p = (unsigned char *)start;
         size_t len = (size_t)(end - start);
@@ -1611,10 +1611,10 @@ static void openkkes_h264_prio_init(void) {
                 if ((p[i + 1] == 'v' && p[i + 2] == 'p' && p[i + 3] == '0' && p[i + 4] == '9') ||
                     (p[i + 1] == 'a' && p[i + 2] == 'v' && p[i + 3] == '0' && p[i + 4] == '1')) {
                     uintptr_t page = ((uintptr_t)(p + i + 4)) & ~(uintptr_t)4095;
-                    int orig_prot = PROT_READ | (perms[2] == 'x' ? PROT_EXEC : 0);
-                    if (mprotect((void *)page, 4096, orig_prot | PROT_WRITE) == 0) {
+                    int orig_prot = PROT_READ | (perms[1] == 'w' ? PROT_WRITE : 0) | (perms[2] == 'x' ? PROT_EXEC : 0);
+                    if ((orig_prot & PROT_WRITE) || mprotect((void *)page, 4096, orig_prot | PROT_WRITE) == 0) {
                         p[i + 4] = '_';
-                        mprotect((void *)page, 4096, orig_prot);
+                        if (!(orig_prot & PROT_WRITE)) mprotect((void *)page, 4096, orig_prot);
                         patched++;
                     }
                 }
