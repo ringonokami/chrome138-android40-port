@@ -595,15 +595,20 @@ def patch_libmonochrome_mediacrypto(so_path: str):
             b[idx:idx + len(old_libegl)] = new_libegl
             libegl_n += 1
             idx = b.find(old_libegl, idx + len(old_libegl))
-    # Force YouTube / HTML5 video to serve H.264 (hardware MediaCodec + SurfaceTexture) instead of
-    # software VP9/AV1 (which fails Adreno 320 EGLImage Y_U_V -> pink video + 100% CPU freeze).
-    # Keep "video/webm" intact so MimeUtil/Blink never hits NULL lookup on x86 ICS; only disable vp09/av01.
+    # Force YouTube / HTML5 video to serve H.264 (hardware MediaCodec + SurfaceTexture) on ARMv7
+    # instead of software VP9/AV1 (which fails Adreno 320 EGLImage Y_U_V -> pink video).
+    # On x86 (e.g. Android 4.0 API 15 emulator without MediaCodec), keep vp09/av01 enabled for SW video!
     codec_n = 0
-    for old_c, new_c in (
-        (b"\x00video/web_\x00", b"\x00video/webm\x00"),
-        (b"\x00vp09\x00", b"\x00vp0_\x00"),
-        (b"\x00av01\x00", b"\x00av0_\x00"),
-    ):
+    codec_pairs = (
+        ((b"\x00video/web_\x00", b"\x00video/webm\x00"),
+         (b"\x00vp09\x00", b"\x00vp0_\x00"),
+         (b"\x00av01\x00", b"\x00av0_\x00"))
+        if ("arm" in so_path.lower()) else
+        ((b"\x00video/web_\x00", b"\x00video/webm\x00"),
+         (b"\x00vp0_\x00", b"\x00vp09\x00"),
+         (b"\x00av0_\x00", b"\x00av01\x00"))
+    )
+    for old_c, new_c in codec_pairs:
         idx = b.find(old_c)
         while idx >= 0:
             b[idx:idx + len(old_c)] = new_c
