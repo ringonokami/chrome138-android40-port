@@ -1162,6 +1162,61 @@ int AImage_getCropRect(const void *img, void *rect) { (void)img; (void)rect; ret
 int AImage_getHardwareBuffer(const void *img, void **buf) { (void)img; if (buf) *buf = NULL; return AMEDIA_ERR; }
 int AImage_getWidth(const void *img, int32_t *w) { (void)img; if (w) *w = 0; return AMEDIA_ERR; }
 int AImage_getHeight(const void *img, int32_t *h) { (void)img; if (h) *h = 0; return AMEDIA_ERR; }
+
+#include <sys/mman.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+/* When the user enables "VP9 / AV1 Video Codecs" in Settings, IcsMediaConfig creates
+ * /data/data/com.androidics.chrome/files/ics_vp9_av1_on. Re-enable video/webm, vp09, av01 in memory. */
+__attribute__((constructor))
+static void mediandk_vp9_av1_toggle_init(void) {
+    if (access("/data/data/com.androidics.chrome/files/ics_vp9_av1_on", F_OK) != 0) return;
+    FILE *fp = fopen("/proc/self/maps", "r");
+    if (!fp) return;
+    char line[512];
+    int patched = 0;
+    while (fgets(line, sizeof(line), fp) && patched < 3) {
+        if (!strstr(line, "libmonochrome.so")) continue;
+        unsigned long start = 0, end = 0;
+        char perms[8];
+        if (sscanf(line, "%lx-%lx %7s", &start, &end, perms) != 3) continue;
+        if (perms[0] != 'r') continue;
+        if (end <= start || (end - start) > 160UL * 1024UL * 1024UL) continue;
+        unsigned char *p = (unsigned char *)start;
+        size_t len = (size_t)(end - start);
+        int orig_prot = PROT_READ | (perms[1] == 'w' ? PROT_WRITE : 0) | (perms[2] == 'x' ? PROT_EXEC : 0);
+        for (size_t i = 0; i + 6 <= len; i++) {
+            if (p[i] == 0 && p[i + 5] == 0) {
+                if (p[i + 1] == 'v' && p[i + 2] == 'p' && p[i + 3] == '0' && p[i + 4] == '_') {
+                    uintptr_t page = ((uintptr_t)(p + i + 4)) & ~(uintptr_t)4095;
+                    if ((orig_prot & PROT_WRITE) || mprotect((void *)page, 4096, orig_prot | PROT_WRITE) == 0) {
+                        p[i + 4] = '9';
+                        if (!(orig_prot & PROT_WRITE)) mprotect((void *)page, 4096, orig_prot);
+                        patched++;
+                    }
+                } else if (p[i + 1] == 'a' && p[i + 2] == 'v' && p[i + 3] == '0' && p[i + 4] == '_') {
+                    uintptr_t page = ((uintptr_t)(p + i + 4)) & ~(uintptr_t)4095;
+                    if ((orig_prot & PROT_WRITE) || mprotect((void *)page, 4096, orig_prot | PROT_WRITE) == 0) {
+                        p[i + 4] = '1';
+                        if (!(orig_prot & PROT_WRITE)) mprotect((void *)page, 4096, orig_prot);
+                        patched++;
+                    }
+                }
+            }
+            if (i + 12 <= len && p[i] == 0 && p[i + 11] == 0 && memcmp(p + i + 1, "video/web_", 10) == 0) {
+                uintptr_t page = ((uintptr_t)(p + i + 10)) & ~(uintptr_t)4095;
+                if ((orig_prot & PROT_WRITE) || mprotect((void *)page, 4096, orig_prot | PROT_WRITE) == 0) {
+                    p[i + 10] = 'm';
+                    if (!(orig_prot & PROT_WRITE)) mprotect((void *)page, 4096, orig_prot);
+                    patched++;
+                }
+            }
+        }
+    }
+    fclose(fp);
+}
 '''
 
 LIBOPENKKES_C = r'''

@@ -1628,9 +1628,73 @@ public final class IcsMediaConfig {
                 mAddPref.invoke(prefScreen, sw);
                 android.util.Log.i("IcsMediaConfig", "Attached CPU Video 4.0 toggle (checked=" + checked + ")");
             }
+            // 5) VP9 / AV1 Video Codec toggle (default OFF on ARMv7 so H.264 HW decode is used; ON enables VP9/AV1)
+            {
+                Object sw = switchCls.getConstructor(Context.class).newInstance(ctx);
+                boolean checked = isVp9Av1Enabled();
+                mSetKey.invoke(sw, "ics_vp9_av1");
+                mSetTitle.invoke(sw, isJa ? "VP9 / AV1 動画コーデックを有効化" : "Enable VP9 / AV1 Video Codecs");
+                mSetSummary.invoke(sw, isJa
+                    ? "OFF: H.264 優先（推奨・ピンク化防止） / ON: VP9・AV1 を有効化（再起動で反映）"
+                    : "OFF: Prefer H.264 HW decode (recommended) / ON: Enable VP9 & AV1 (restart to apply)");
+                mSetEnabled.invoke(sw, Boolean.TRUE);
+                mSetChecked.invoke(sw, Boolean.valueOf(checked));
+                if (fOrder != null) { try { fOrder.setInt(sw, 1002); } catch (Throwable ignored) {} }
+                if (fListener != null && listenerCls != null) {
+                    try {
+                        Object proxy = Proxy.newProxyInstance(cl, new Class<?>[] { listenerCls }, new InvocationHandler() {
+                            @Override
+                            public Object invoke(Object p, Method m, Object[] args) {
+                                if (args != null && args.length >= 2 && args[1] instanceof Boolean) {
+                                    onVp9Av1ToggleChanged(ctx, ((Boolean) args[1]).booleanValue());
+                                }
+                                return Boolean.TRUE;
+                            }
+                        });
+                        fListener.set(sw, proxy);
+                    } catch (Throwable ignored) {}
+                }
+                mAddPref.invoke(prefScreen, sw);
+                android.util.Log.i("IcsMediaConfig", "Attached VP9/AV1 toggle (checked=" + checked + ")");
+            }
         } catch (Throwable t) {
             android.util.Log.w("IcsMediaConfig", "attachSettingsToggle failed", t);
         }
+    }
+
+    public static boolean isVp9Av1Enabled() {
+        try {
+            if (sAppContext == null) return false;
+            return sAppContext.getSharedPreferences(PREFS_NAME, 0).getBoolean("ics_vp9_av1_enabled", false);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    public static void setVp9Av1Enabled(Context ctx, boolean enabled) {
+        try {
+            Context c = ctx != null ? ctx.getApplicationContext() : sAppContext;
+            if (c != null) {
+                c.getSharedPreferences(PREFS_NAME, 0).edit().putBoolean("ics_vp9_av1_enabled", enabled).commit();
+                java.io.File f = new java.io.File(c.getFilesDir(), "ics_vp9_av1_on");
+                if (enabled) {
+                    if (!f.exists()) f.createNewFile();
+                } else {
+                    if (f.exists()) f.delete();
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    public static void onVp9Av1ToggleChanged(Context ctx, boolean newVal) {
+        setVp9Av1Enabled(ctx, newVal);
+        boolean isJa = Locale.getDefault() != null && "ja".equals(Locale.getDefault().getLanguage());
+        String msg = isJa
+            ? (newVal ? "VP9 / AV1 を ON にしました（Chrome 再起動で反映）"
+                      : "VP9 / AV1 を OFF にしました（H.264 優先・Chrome 再起動で反映）")
+            : (newVal ? "VP9 / AV1 enabled (restart Chrome to apply)"
+                      : "VP9 / AV1 disabled (H.264 priority; restart Chrome to apply)");
+        try { Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show(); } catch (Throwable ignored) {}
     }
 
     public static boolean isCpuVideo40Enabled() {
