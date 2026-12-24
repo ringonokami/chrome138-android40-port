@@ -1867,6 +1867,13 @@ const char *eglQueryString(EGLDisplay dpy, EGLint name) {
     return res;
 }
 
+EGLBoolean eglChooseConfig(EGLDisplay d, const EGLint *al, EGLConfig *cfgs, EGLint sz, EGLint *num);
+
+static int ends_with(const char *s, const char *suf) {
+    size_t sl = strlen(s), fl = strlen(suf);
+    return sl >= fl && strcmp(s + sl - fl, suf) == 0;
+}
+
 void *eglGetProcAddress(const char *procname) {
     ensure_real_egl();
     if (procname) {
@@ -1874,6 +1881,17 @@ void *eglGetProcAddress(const char *procname) {
         if (strcmp(procname, "eglCreateWindowSurface") == 0) return (void *)eglCreateWindowSurface;
         if (strcmp(procname, "eglMakeCurrent") == 0) return (void *)eglMakeCurrent;
         if (strcmp(procname, "eglQueryString") == 0) return (void *)eglQueryString;
+        if (strcmp(procname, "eglChooseConfig") == 0) return (void *)eglChooseConfig;
+        if (g_sdk_int > 0 && g_sdk_int < 18 && procname[0] == 'g' && procname[1] == 'l') {
+            void *sym = dlsym(RTLD_DEFAULT, procname);
+            if (sym) return sym;
+            if (!ends_with(procname, "OES") && !ends_with(procname, "EXT") &&
+                !ends_with(procname, "KHR") && !ends_with(procname, "NV") &&
+                !ends_with(procname, "QCOM") && !ends_with(procname, "IMG") &&
+                !ends_with(procname, "ARM")) {
+                return NULL;
+            }
+        }
     }
     return g_real_GetProcAddress ? g_real_GetProcAddress(procname) : NULL;
 }
