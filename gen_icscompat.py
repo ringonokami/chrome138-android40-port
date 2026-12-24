@@ -255,6 +255,10 @@ for dp, _, fns in os.walk(SRC_DIR):
                 "public static boolean clipOutRect(Canvas c, RectF r) { return c.clipRect(r, Region.Op.DIFFERENCE); }",
                 "public static boolean clipOutRect(Canvas c, RectF r) { return j$.AndroidIcsCompat.clipRect(c, r, Region.Op.DIFFERENCE); }",
             )
+            nt = nt.replace(
+                "public static AudioDeviceInfo[] getDevices(AudioManager am, int flags) { return new AudioDeviceInfo[0]; }",
+                "public static AudioDeviceInfo[] getDevices(AudioManager am, int flags) { return ((flags & 2) != 0) ? new AudioDeviceInfo[] { new AudioDeviceInfo() } : new AudioDeviceInfo[0]; }",
+            )
             # Fix Android 6.0 RecyclerView crash: AccessibilityNodeInfo.addAction(int) throws
             # IllegalArgumentException for API 23+ R.id.accessibilityAction* IDs (e.g. 16908343)!
             nt = nt.replace(
