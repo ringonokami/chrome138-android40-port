@@ -1846,7 +1846,24 @@ EGL_FWD(EGLDisplay, eglGetDisplay, (void *nd), (nd), NULL)
 EGL_FWD(EGLBoolean, eglInitialize, (EGLDisplay d, EGLint *maj, EGLint *min), (d, maj, min), EGL_FALSE)
 EGL_FWD(EGLBoolean, eglTerminate, (EGLDisplay d), (d), EGL_FALSE)
 EGL_FWD(EGLBoolean, eglGetConfigs, (EGLDisplay d, EGLConfig *cfgs, EGLint sz, EGLint *num), (d, cfgs, sz, num), EGL_FALSE)
-EGL_FWD(EGLBoolean, eglChooseConfig, (EGLDisplay d, const EGLint *al, EGLConfig *cfgs, EGLint sz, EGLint *num), (d, al, cfgs, sz, num), EGL_FALSE)
+EGLBoolean eglChooseConfig(EGLDisplay d, const EGLint *al, EGLConfig *cfgs, EGLint sz, EGLint *num) {
+    ensure_real_egl();
+    if (!g_real_ChooseConfig) return EGL_FALSE;
+    EGLBoolean ok = g_real_ChooseConfig(d, al, cfgs, sz, num);
+    if (g_sdk_int > 0 && g_sdk_int < 18 && (!ok || (num && *num == 0))) {
+        static const EGLint kFallback[] = {
+            0x3040, 0x0004, /* EGL_RENDERABLE_TYPE = EGL_OPENGL_ES2_BIT */
+            0x3033, 0x0004, /* EGL_SURFACE_TYPE = EGL_WINDOW_BIT */
+            0x3024, 8,      /* EGL_RED_SIZE */
+            0x3023, 8,      /* EGL_GREEN_SIZE */
+            0x3022, 8,      /* EGL_BLUE_SIZE */
+            0x3021, 8,      /* EGL_ALPHA_SIZE */
+            EGL_NONE
+        };
+        ok = g_real_ChooseConfig(d, kFallback, cfgs, sz, num);
+    }
+    return ok;
+}
 EGL_FWD(EGLBoolean, eglGetConfigAttrib, (EGLDisplay d, EGLConfig c, EGLint a, EGLint *v), (d, c, a, v), EGL_FALSE)
 EGL_FWD(EGLSurface, eglCreatePbufferSurface, (EGLDisplay d, EGLConfig c, const EGLint *al), (d, c, al), NULL)
 EGL_FWD(EGLSurface, eglCreatePixmapSurface, (EGLDisplay d, EGLConfig c, void *p, const EGLint *al), (d, c, p, al), NULL)
