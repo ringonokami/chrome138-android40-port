@@ -1045,6 +1045,18 @@ def main():
             open(er2_smali, "w", encoding="utf-8").write(er2_txt.replace(target_er2, repl_er2, 1))
             print("  Patched Er2.smali (HubLayout.show animate=false for instant tab switcher during video)!")
 
+    # Patch AudioManagerAndroid.smali: force isAudioLowLatencySupported() -> true so Android 4.0-4.4
+    # devices without FEATURE_AUDIO_LOW_LATENCY (e.g. SH-08E) use OpenSL ES (libOpenKKES.so) instead
+    # of failing silently on API 21+ AudioTrackOutputStream!
+    ama_smali = os.path.join(SMALI_ROOT, "smali", "org", "chromium", "media", "AudioManagerAndroid.smali")
+    if os.path.exists(ama_smali):
+        ama_txt = open(ama_smali, "r", encoding="utf-8").read()
+        target_ama = ".method public final isAudioLowLatencySupported()Z\n    .locals 2"
+        repl_ama = ".method public final isAudioLowLatencySupported()Z\n    .locals 2\n\n    const/4 v0, 0x1\n\n    return v0"
+        if repl_ama not in ama_txt and target_ama in ama_txt:
+            open(ama_smali, "w", encoding="utf-8").write(ama_txt.replace(target_ama, repl_ama, 1))
+            print("  Patched AudioManagerAndroid.smali (isAudioLowLatencySupported -> true for OpenSL ES audio)!")
+
     # Patch vR6.smali (UpdateMenuItemHelper.b()): suppress BOTH giant '!' badge on ⋮ AND
     # "Chrome can't update / Android version is unsupported" banner row at top of 3-dot Menu!
     vr6_smali = os.path.join(SMALI_ROOT, "smali_classes5", "vR6.smali")
