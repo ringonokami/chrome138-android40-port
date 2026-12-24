@@ -1438,7 +1438,7 @@ public final class IcsMediaConfig {
                 if (!list.contains(lowResGpu[i])) list.add(lowResGpu[i]);
             }
         }
-        if (!hwVideo) {
+        if (!hwVideo || isCpuVideo40Enabled()) {
             String[] swOnly = new String[] {
                 "--disable-accelerated-video-decode",
                 "--disable-accelerated-video-encode"
@@ -1587,9 +1587,95 @@ public final class IcsMediaConfig {
                 mAddPref.invoke(prefScreen, sw);
                 android.util.Log.i("IcsMediaConfig", "Attached Discover Feed toggle (checked=" + checked + ")");
             }
+            // 4) Android 4.0 CPU Video Mode toggle (default OFF; shows warning dialog when enabling)
+            {
+                final Object sw = switchCls.getConstructor(Context.class).newInstance(ctx);
+                final Method fSetChecked = mSetChecked;
+                boolean checked = isCpuVideo40Enabled();
+                mSetKey.invoke(sw, "ics_cpu_video_40");
+                mSetTitle.invoke(sw, isJa ? "Android 4.0 向け CPU 動画処理モード" : "CPU Video Mode (for Android 4.0)");
+                mSetSummary.invoke(sw, isJa
+                    ? "OFF: 通常 / ON: CPU ソフトウェア動画処理（動作が重くなる場合があります・再起動で反映）"
+                    : "OFF: Default / ON: Force CPU software video processing (may be slow; restart to apply)");
+                mSetEnabled.invoke(sw, Boolean.TRUE);
+                mSetChecked.invoke(sw, Boolean.valueOf(checked));
+                if (fOrder != null) { try { fOrder.setInt(sw, 1001); } catch (Throwable ignored) {} }
+                if (fListener != null && listenerCls != null) {
+                    try {
+                        Object proxy = Proxy.newProxyInstance(cl, new Class<?>[] { listenerCls }, new InvocationHandler() {
+                            @Override
+                            public Object invoke(Object p, Method m, Object[] args) {
+                                if (args != null && args.length >= 2 && args[1] instanceof Boolean) {
+                                    boolean wantOn = ((Boolean) args[1]).booleanValue();
+                                    if (wantOn) {
+                                        showCpuVideo40ConfirmDialog(ctx, sw, fSetChecked);
+                                        return Boolean.FALSE;
+                                    } else {
+                                        onCpuVideo40ToggleChanged(ctx, false);
+                                        return Boolean.TRUE;
+                                    }
+                                }
+                                return Boolean.TRUE;
+                            }
+                        });
+                        fListener.set(sw, proxy);
+                    } catch (Throwable ignored) {}
+                }
+                mAddPref.invoke(prefScreen, sw);
+                android.util.Log.i("IcsMediaConfig", "Attached CPU Video 4.0 toggle (checked=" + checked + ")");
+            }
         } catch (Throwable t) {
             android.util.Log.w("IcsMediaConfig", "attachSettingsToggle failed", t);
         }
+    }
+
+    public static boolean isCpuVideo40Enabled() {
+        try {
+            if (sAppContext == null) return false;
+            return sAppContext.getSharedPreferences(PREFS_NAME, 0).getBoolean("ics_cpu_video_40", false);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    public static void setCpuVideo40Enabled(Context ctx, boolean enabled) {
+        try {
+            Context c = ctx != null ? ctx.getApplicationContext() : sAppContext;
+            if (c != null) {
+                c.getSharedPreferences(PREFS_NAME, 0).edit().putBoolean("ics_cpu_video_40", enabled).commit();
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    public static void onCpuVideo40ToggleChanged(Context ctx, boolean newVal) {
+        setCpuVideo40Enabled(ctx, newVal);
+        boolean isJa = Locale.getDefault() != null && "ja".equals(Locale.getDefault().getLanguage());
+        String msg = isJa
+            ? (newVal ? "Android 4.0 向け CPU 動画処理モードを ON にしました（Chrome 再起動で反映）"
+                      : "Android 4.0 向け CPU 動画処理モードを OFF にしました（Chrome 再起動で反映）")
+            : (newVal ? "Android 4.0 CPU Video Mode enabled (restart Chrome to apply)"
+                      : "Android 4.0 CPU Video Mode disabled (restart Chrome to apply)");
+        try { Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show(); } catch (Throwable ignored) {}
+    }
+
+    private static void showCpuVideo40ConfirmDialog(final Context ctx, final Object sw, final Method setCheckedMethod) {
+        boolean isJa = Locale.getDefault() != null && "ja".equals(Locale.getDefault().getLanguage());
+        try {
+            new android.app.AlertDialog.Builder(ctx)
+                .setTitle(isJa ? "動作負荷の注意" : "Performance Warning")
+                .setMessage(isJa
+                    ? "この設定をオンにすると、CPU で動画処理を行うため動作が重くなる可能性があります。有効にしますか？"
+                    : "Enabling CPU video mode may make playback and browsing slower. Do you want to enable it?")
+                .setPositiveButton(isJa ? "オンにする" : "Enable", new android.content.DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(android.content.DialogInterface d, int w) {
+                        try { setCheckedMethod.invoke(sw, Boolean.TRUE); } catch (Throwable ignored) {}
+                        onCpuVideo40ToggleChanged(ctx, true);
+                    }
+                })
+                .setNegativeButton(isJa ? "キャンセル" : "Cancel", null)
+                .show();
+        } catch (Throwable ignored) {}
     }
 
     public static boolean isDiscoverEnabled() {
