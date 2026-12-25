@@ -2818,7 +2818,16 @@ public final class AndroidIcsCompat {
         if ("android.media.property.OUTPUT_FRAMES_PER_BUFFER".equals(key)) return "512";
         return null;
     }
-    public static boolean getTimestamp(AudioTrack at, j$.media.AudioTimestamp ts) { return false; }
+    public static boolean getTimestamp(AudioTrack at, j$.media.AudioTimestamp ts) {
+        if (at == null || ts == null) return false;
+        try {
+            ts.framePosition = ((long) at.getPlaybackHeadPosition()) & 0xFFFFFFFFL;
+            ts.nanoTime = System.nanoTime();
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
     public static boolean isActiveNetworkMetered(ConnectivityManager cm) { return false; }
     public static Uri normalizeScheme(Uri u) { return u; }
     public static NdefMessage newNdefMessage(NdefRecord first, NdefRecord[] rest) {
