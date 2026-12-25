@@ -1057,6 +1057,57 @@ def main():
             open(ama_smali, "w", encoding="utf-8").write(ama_txt.replace(target_ama, repl_ama, 1))
             print("  Patched AudioManagerAndroid.smali (isAudioLowLatencySupported -> true for OpenSL ES audio)!")
 
+    # Patch z23.smali (LibraryLoader): notify IcsMediaConfig.onNativeLibraryLoaded() right after
+    # System.loadLibrary("monochrome") so the Settings VP9/AV1 toggle patches libmonochrome.so in memory!
+    z23_smali = os.path.join(SMALI_ROOT, "smali", "z23.smali")
+    if os.path.exists(z23_smali):
+        z23_txt = open(z23_smali, "r", encoding="utf-8").read()
+        target_z23 = "    invoke-static {p1}, Ljava/lang/System;->loadLibrary(Ljava/lang/String;)V"
+        repl_z23 = target_z23 + "\n\n    invoke-static {}, Lj$/media/IcsMediaConfig;->onNativeLibraryLoaded()V"
+        if "onNativeLibraryLoaded" not in z23_txt and target_z23 in z23_txt:
+            open(z23_smali, "w", encoding="utf-8").write(z23_txt.replace(target_z23, repl_z23, 1))
+            print("  Patched z23.smali (LibraryLoader -> IcsMediaConfig.onNativeLibraryLoaded for VP9/AV1 toggle)!")
+
+    # Patch YD.smali (Mojo AutoCloseableRouter): skip expensive per-allocation debug Exception stacktrace
+    # in <init> and close cleanly in finalize() without throwing IllegalStateException on FinalizerDaemon!
+    yd_smali = os.path.join(SMALI_ROOT, "smali", "YD.smali")
+    if os.path.exists(yd_smali):
+        yd_txt = open(yd_smali, "r", encoding="utf-8").read()
+        yd_new = yd_txt
+        if '"AutocloseableRouter allocated at:"' in yd_new:
+            yd_new = re.sub(
+                r'    new-instance p1, Ljava/lang/Exception;\s+(?:\.line \d+\s+)*const-string p2, "AutocloseableRouter allocated at:"\s+(?:\.line \d+\s+)*invoke-direct \{p1, p2\}, Ljava/lang/Exception;-><init>\(Ljava/lang/String;\)V\s+(?:\.line \d+\s+)*iput-object p1, p0, LYD;->G:Ljava/lang/Exception;',
+                '    const/4 p1, 0x0\n\n    iput-object p1, p0, LYD;->G:Ljava/lang/Exception;',
+                yd_new,
+                count=1,
+            )
+        if '"Warning: Router objects should be explicitly closed' in yd_new:
+            yd_new = re.sub(
+                r'    new-instance v0, Ljava/lang/IllegalStateException;\s+(?:\.line \d+\s+)*const-string v1, "Warning: Router objects should be explicitly closed[^"]*"\s+(?:\.line \d+\s+)*iget-object v2, p0, LYD;->G:Ljava/lang/Exception;\s+(?:\.line \d+\s+)*invoke-direct \{v0, v1, v2\}, Ljava/lang/IllegalStateException;-><init>\(Ljava/lang/String;Ljava/lang/Throwable;\)V\s+(?:\.line \d+\s+)*throw v0',
+                '    invoke-super {p0}, Ljava/lang/Object;->finalize()V\n\n    return-void',
+                yd_new,
+                count=1,
+            )
+        if yd_new != yd_txt:
+            open(yd_smali, "w", encoding="utf-8").write(yd_new)
+            print("  Patched YD.smali (Mojo AutoCloseableRouter: zero stacktrace alloc & clean finalize)!")
+
+    # Patch H4.smali (AccountManagerFacadeImpl): on re-signed APK where GMS GoogleAuthUtil rejects
+    # signature, return Collections.EMPTY_LIST on first failure instead of 5x 1-second Binder retry spam!
+    h4_smali = os.path.join(SMALI_ROOT, "smali_classes5", "H4.smali")
+    if os.path.exists(h4_smali):
+        h4_txt = open(h4_smali, "r", encoding="utf-8").read()
+        if '"Unable to retrieve accounts using GoogleAuthUtil."' in h4_txt:
+            h4_new = re.sub(
+                r'    :catch_1\s+new-instance v0, Lorg/chromium/components/signin/AccountManagerDelegateException;\s+(?:\.line \d+\s+)*const-string v1, "Unable to retrieve accounts using GoogleAuthUtil\."\s+(?:\.line \d+\s+)*invoke-direct \{v0, v1\}, Lorg/chromium/components/signin/AccountManagerDelegateException;-><init>\(Ljava/lang/String;\)V\s+(?:\.line \d+\s+)*throw v0',
+                '    :catch_1\n    sget-object v0, Ljava/util/Collections;->EMPTY_LIST:Ljava/util/List;\n\n    return-object v0',
+                h4_txt,
+                count=1,
+            )
+            if h4_new != h4_txt:
+                open(h4_smali, "w", encoding="utf-8").write(h4_new)
+                print("  Patched H4.smali (short-circuit failed GMS GoogleAuthUtil -> EMPTY_LIST, zero 5x retry spam)!")
+
     # Patch vR6.smali (UpdateMenuItemHelper.b()): suppress BOTH giant '!' badge on ⋮ AND
     # "Chrome can't update / Android version is unsupported" banner row at top of 3-dot Menu!
     vr6_smali = os.path.join(SMALI_ROOT, "smali_classes5", "vR6.smali")

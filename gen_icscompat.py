@@ -257,7 +257,60 @@ for dp, _, fns in os.walk(SRC_DIR):
             )
             nt = nt.replace(
                 "public static AudioDeviceInfo[] getDevices(AudioManager am, int flags) { return new AudioDeviceInfo[0]; }",
-                "public static AudioDeviceInfo[] getDevices(AudioManager am, int flags) { return ((flags & 2) != 0) ? new AudioDeviceInfo[] { new AudioDeviceInfo() } : new AudioDeviceInfo[0]; }",
+                "private static final AudioDeviceInfo[] SINK_SPEAKER = new AudioDeviceInfo[] { new AudioDeviceInfo() };\n"
+                "    private static final AudioDeviceInfo[] NO_DEVICES = new AudioDeviceInfo[0];\n"
+                "    public static AudioDeviceInfo[] getDevices(AudioManager am, int flags) { return ((flags & 2) != 0) ? SINK_SPEAKER : NO_DEVICES; }",
+            )
+            # Eliminate per-call RectF / TypedValue GC allocations inside hot onDraw() / inflation paths
+            nt = nt.replace(
+                "public static int getType(TypedArray ta, int index) {\n        TypedValue tv = new TypedValue();\n        return ta.getValue(index, tv) ? tv.type : TypedValue.TYPE_NULL;\n    }",
+                "private static final ThreadLocal<TypedValue> sTmpTv = new ThreadLocal<TypedValue>();\n"
+                "    public static int getType(TypedArray ta, int index) {\n"
+                "        TypedValue tv = sTmpTv.get();\n"
+                "        if (tv == null) { tv = new TypedValue(); sTmpTv.set(tv); }\n"
+                "        return ta.getValue(index, tv) ? tv.type : TypedValue.TYPE_NULL;\n"
+                "    }",
+            )
+            nt = nt.replace(
+                "public static void drawArc(Canvas c, float l, float t, float r, float b, float sa, float sw, boolean uc, Paint p) {\n"
+                "        c.drawArc(new RectF(l, t, r, b), sa, sw, uc, p);\n"
+                "    }\n"
+                "    public static void drawOval(Canvas c, float l, float t, float r, float b, Paint p) {\n"
+                "        c.drawOval(new RectF(l, t, r, b), p);\n"
+                "    }\n"
+                "    public static void drawRoundRect(Canvas c, float l, float t, float r, float b, float rx, float ry, Paint p) {\n"
+                "        c.drawRoundRect(new RectF(l, t, r, b), rx, ry, p);\n"
+                "    }",
+                "private static final ThreadLocal<RectF> sTmpRectF = new ThreadLocal<RectF>();\n"
+                "    private static RectF tmpRectF(float l, float t, float r, float b) {\n"
+                "        RectF rf = sTmpRectF.get();\n"
+                "        if (rf == null) { rf = new RectF(); sTmpRectF.set(rf); }\n"
+                "        rf.set(l, t, r, b);\n"
+                "        return rf;\n"
+                "    }\n"
+                "    public static void drawArc(Canvas c, float l, float t, float r, float b, float sa, float sw, boolean uc, Paint p) {\n"
+                "        c.drawArc(tmpRectF(l, t, r, b), sa, sw, uc, p);\n"
+                "    }\n"
+                "    public static void drawOval(Canvas c, float l, float t, float r, float b, Paint p) {\n"
+                "        c.drawOval(tmpRectF(l, t, r, b), p);\n"
+                "    }\n"
+                "    public static void drawRoundRect(Canvas c, float l, float t, float r, float b, float rx, float ry, Paint p) {\n"
+                "        c.drawRoundRect(tmpRectF(l, t, r, b), rx, ry, p);\n"
+                "    }",
+            )
+            # Remove duplicated second getCompoundDrawables() loop (caused by getCompoundDrawablesRelative rewrite)
+            nt = nt.replace(
+                "        Drawable[] rds = tv.getCompoundDrawables();\n"
+                "        if (rds != null) {\n"
+                "            for (int i = 0; i < rds.length; i++) {\n"
+                "                if (rds[i] != null) {\n"
+                "                    Drawable m = safeMutate(rds[i]);\n"
+                "                    if (c != null) m.setColorFilter(col, PorterDuff.Mode.SRC_IN);\n"
+                "                    else m.clearColorFilter();\n"
+                "                }\n"
+                "            }\n"
+                "        }\n",
+                "",
             )
             # Fix Android 6.0 RecyclerView crash: AccessibilityNodeInfo.addAction(int) throws
             # IllegalArgumentException for API 23+ R.id.accessibilityAction* IDs (e.g. 16908343)!
@@ -425,6 +478,13 @@ for dp, _, fns in os.walk(SRC_DIR):
             nt = nt.replace("Long.compare(", "j$.AndroidIcsCompat.longCompare(")
             nt = nt.replace("Boolean.compare(", "j$.AndroidIcsCompat.boolCompare(")
         if fn == "MultiDexCompat.java":
+            # Preload OpenKKES right alongside aaudio & mediandk so dlopen("libOpenKKES.so") works on Android 4.0-4.2!
+            nt = nt.replace(
+                '        try { System.loadLibrary("mediandk"); } catch (Throwable t) { Log.w(TAG, "preload mediandk: " + t); }',
+                '        try { System.loadLibrary("mediandk"); } catch (Throwable t) { Log.w(TAG, "preload mediandk: " + t); }\n'
+                '        try { System.loadLibrary("OpenKKES"); } catch (Throwable t) { Log.w(TAG, "preload OpenKKES: " + t); }',
+                1,
+            )
             old_md = (
                 '        Method makeDexElements = findMethod(dexPathList, "makeDexElements", ArrayList.class, File.class, ArrayList.class);\n'
                 '        Object[] extraElements = (Object[]) makeDexElements.invoke(dexPathList, new ArrayList<File>(files), optDir, suppressed);'
@@ -441,6 +501,222 @@ for dp, _, fns in os.walk(SRC_DIR):
             )
             assert old_md in nt, "MultiDexCompat target not found!"
             nt = nt.replace(old_md, new_md, 1)
+        if fn == "Os.java":
+            nt = (
+                "package j$.system;\n"
+                "import java.io.FileDescriptor;\n"
+                "import java.lang.reflect.Field;\n"
+                "import java.lang.reflect.InvocationTargetException;\n"
+                "import java.lang.reflect.Method;\n"
+                "public final class Os {\n"
+                "    private static volatile boolean sInit;\n"
+                "    private static Object sOs;\n"
+                "    private static Method sChmod, sStat, sLseek, sKill;\n"
+                "    private static Field sStMode;\n"
+                "    private static void ensureInit() throws Exception {\n"
+                "        if (sInit) return;\n"
+                "        synchronized (Os.class) {\n"
+                "            if (sInit) return;\n"
+                "            Class<?> libcore = Class.forName(\"libcore.io.Libcore\");\n"
+                "            Object os = libcore.getField(\"os\").get(null);\n"
+                "            sOs = os;\n"
+                "            if (os != null) {\n"
+                "                Class<?> c = os.getClass();\n"
+                "                try { sChmod = c.getMethod(\"chmod\", String.class, int.class); } catch (Throwable ignored) {}\n"
+                "                try { sStat = c.getMethod(\"stat\", String.class); } catch (Throwable ignored) {}\n"
+                "                try { sLseek = c.getMethod(\"lseek\", FileDescriptor.class, long.class, int.class); } catch (Throwable ignored) {}\n"
+                "                try { sKill = c.getMethod(\"kill\", int.class, int.class); } catch (Throwable ignored) {}\n"
+                "            }\n"
+                "            sInit = true;\n"
+                "        }\n"
+                "    }\n"
+                "    private static ErrnoException wrapErrno(String fn, Throwable t) {\n"
+                "        Throwable cause = (t instanceof InvocationTargetException && t.getCause() != null) ? t.getCause() : t;\n"
+                "        int errno = 1;\n"
+                "        try { errno = cause.getClass().getField(\"errno\").getInt(cause); } catch (Throwable ignored) {}\n"
+                "        return new ErrnoException(fn, errno, cause);\n"
+                "    }\n"
+                "    public static void chmod(String path, int mode) throws ErrnoException {\n"
+                "        try { ensureInit(); sChmod.invoke(sOs, path, Integer.valueOf(mode)); } catch (Throwable t) { throw wrapErrno(\"chmod\", t); }\n"
+                "    }\n"
+                "    public static StructStat stat(String path) throws ErrnoException {\n"
+                "        try {\n"
+                "            ensureInit();\n"
+                "            Object st = sStat.invoke(sOs, path);\n"
+                "            Field f = sStMode;\n"
+                "            if (f == null && st != null) { f = st.getClass().getField(\"st_mode\"); sStMode = f; }\n"
+                "            return new StructStat(f.getInt(st));\n"
+                "        } catch (Throwable t) { throw wrapErrno(\"stat\", t); }\n"
+                "    }\n"
+                "    public static long lseek(FileDescriptor fd, long offset, int whence) throws ErrnoException {\n"
+                "        try { ensureInit(); return ((Long) sLseek.invoke(sOs, fd, Long.valueOf(offset), Integer.valueOf(whence))).longValue(); } catch (Throwable t) { throw wrapErrno(\"lseek\", t); }\n"
+                "    }\n"
+                "    public static void kill(int pid, int sig) throws ErrnoException {\n"
+                "        try { ensureInit(); sKill.invoke(sOs, Integer.valueOf(pid), Integer.valueOf(sig)); } catch (Throwable t) { throw wrapErrno(\"kill\", t); }\n"
+                "    }\n"
+                "    public static FileDescriptor memfd_create(String name, int flags) throws ErrnoException {\n"
+                "        throw new ErrnoException(\"memfd_create\", 38);\n"
+                "    }\n"
+                "}\n"
+            )
+        if fn == "MediaCodecCompat.java":
+            nt = (
+                "package j$.media;\n"
+                "import j$.media.MediaCodec;\n"
+                "import j$.media.MediaFormat;\n"
+                "import android.os.Handler;\n"
+                "import android.os.Looper;\n"
+                "import java.util.IdentityHashMap;\n"
+                "public final class MediaCodecCompat {\n"
+                "    public static abstract class Callback {\n"
+                "        public Callback() {}\n"
+                "        public abstract void onInputBufferAvailable(MediaCodec codec, int index);\n"
+                "        public abstract void onOutputBufferAvailable(MediaCodec codec, int index, MediaCodec.BufferInfo info);\n"
+                "        public abstract void onError(MediaCodec codec, CodecException e);\n"
+                "        public abstract void onOutputFormatChanged(MediaCodec codec, MediaFormat format);\n"
+                "    }\n"
+                "    public interface OnFrameRenderedListener {\n"
+                "        void onFrameRendered(MediaCodec codec, long presentationTimeUs, long nanoTime);\n"
+                "    }\n"
+                "    public static final class CodecException extends IllegalStateException {\n"
+                "        public String getDiagnosticInfo() { return getMessage(); }\n"
+                "        public int getErrorCode() { return 0; }\n"
+                "        public boolean isRecoverable() { return false; }\n"
+                "    }\n"
+                "    private static final IdentityHashMap<MediaCodec, AsyncPump> sPumps = new IdentityHashMap<MediaCodec, AsyncPump>();\n"
+                "    private static final class AsyncPump implements Runnable {\n"
+                "        final MediaCodec mc;\n"
+                "        final Callback cb;\n"
+                "        final Handler handler;\n"
+                "        final Object lock = new Object();\n"
+                "        final int[] inIds = new int[16];\n"
+                "        final int[] outIds = new int[16];\n"
+                "        final MediaCodec.BufferInfo[] outInfos = new MediaCodec.BufferInfo[16];\n"
+                "        final MediaCodec.BufferInfo scratchInfo = new MediaCodec.BufferInfo();\n"
+                "        boolean started;\n"
+                "        volatile boolean active;\n"
+                "        volatile boolean released;\n"
+                "        volatile int gen;\n"
+                "        int idleStreak;\n"
+                "        AsyncPump(MediaCodec mc, Callback cb, Handler h) {\n"
+                "            this.mc = mc; this.cb = cb;\n"
+                "            this.handler = (h != null) ? h : new Handler(Looper.getMainLooper());\n"
+                "        }\n"
+                "        void schedule(long delayMs) {\n"
+                "            handler.removeCallbacks(this);\n"
+                "            if (delayMs <= 0L) handler.post(this);\n"
+                "            else handler.postDelayed(this, delayMs);\n"
+                "        }\n"
+                "        @Override public void run() {\n"
+                "            int myGen = gen;\n"
+                "            if (released || !active) return;\n"
+                "            int inCnt = 0, outCnt = 0;\n"
+                "            MediaFormat newFmt = null;\n"
+                "            boolean fatal = false;\n"
+                "            synchronized (lock) {\n"
+                "                if (released || !active || myGen != gen) return;\n"
+                "                try {\n"
+                "                    while (inCnt < 16) {\n"
+                "                        int idx = mc.dequeueInputBuffer(0L);\n"
+                "                        if (idx >= 0) inIds[inCnt++] = idx;\n"
+                "                        else break;\n"
+                "                    }\n"
+                "                    while (outCnt < 16) {\n"
+                "                        int idx = mc.dequeueOutputBuffer(scratchInfo, 0L);\n"
+                "                        if (idx >= 0) {\n"
+                "                            MediaCodec.BufferInfo copy = new MediaCodec.BufferInfo();\n"
+                "                            copy.set(scratchInfo.offset, scratchInfo.size, scratchInfo.presentationTimeUs, scratchInfo.flags);\n"
+                "                            outIds[outCnt] = idx;\n"
+                "                            outInfos[outCnt] = copy;\n"
+                "                            outCnt++;\n"
+                "                        } else if (idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {\n"
+                "                            try { newFmt = mc.getOutputFormat(); } catch (Throwable ignored) {}\n"
+                "                        } else if (idx == MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED) {\n"
+                "                            continue;\n"
+                "                        } else {\n"
+                "                            break;\n"
+                "                        }\n"
+                "                    }\n"
+                "                } catch (IllegalStateException e) {\n"
+                "                    fatal = true;\n"
+                "                } catch (Throwable ignored) {}\n"
+                "            }\n"
+                "            if (fatal || released || !active || myGen != gen) return;\n"
+                "            if (newFmt != null) {\n"
+                "                try { cb.onOutputFormatChanged(mc, newFmt); } catch (Throwable ignored) {}\n"
+                "            }\n"
+                "            for (int i = 0; i < inCnt; i++) {\n"
+                "                if (released || !active || myGen != gen) return;\n"
+                "                try { cb.onInputBufferAvailable(mc, inIds[i]); } catch (Throwable ignored) {}\n"
+                "            }\n"
+                "            for (int i = 0; i < outCnt; i++) {\n"
+                "                MediaCodec.BufferInfo bi = outInfos[i];\n"
+                "                outInfos[i] = null;\n"
+                "                if (released || !active || myGen != gen) return;\n"
+                "                try { cb.onOutputBufferAvailable(mc, outIds[i], bi); } catch (Throwable ignored) {}\n"
+                "            }\n"
+                "            if (!released && active && myGen == gen) {\n"
+                "                if (inCnt > 0 || outCnt > 0 || newFmt != null) {\n"
+                "                    idleStreak = 0;\n"
+                "                    schedule(2L);\n"
+                "                } else {\n"
+                "                    idleStreak++;\n"
+                "                    schedule(idleStreak > 5 ? 16L : 8L);\n"
+                "                }\n"
+                "            }\n"
+                "        }\n"
+                "    }\n"
+                "    public static void setCallback(MediaCodec mc, Callback cb, Handler h) {\n"
+                "        if (mc == null) return;\n"
+                "        synchronized (sPumps) {\n"
+                "            if (cb == null) {\n"
+                "                AsyncPump old = sPumps.remove(mc);\n"
+                "                if (old != null) {\n"
+                "                    synchronized (old.lock) { old.active = false; old.gen++; old.handler.removeCallbacks(old); }\n"
+                "                }\n"
+                "                return;\n"
+                "            }\n"
+                "            sPumps.put(mc, new AsyncPump(mc, cb, h));\n"
+                "        }\n"
+                "    }\n"
+                "    public static void start(MediaCodec mc) {\n"
+                "        if (mc == null) return;\n"
+                "        AsyncPump p;\n"
+                "        synchronized (sPumps) { p = sPumps.get(mc); }\n"
+                "        if (p == null) { mc.start(); return; }\n"
+                "        synchronized (p.lock) {\n"
+                "            if (!p.started) { mc.start(); p.started = true; }\n"
+                "            p.active = true; p.idleStreak = 0; p.gen++;\n"
+                "        }\n"
+                "        p.schedule(0L);\n"
+                "    }\n"
+                "    public static void flush(MediaCodec mc) {\n"
+                "        if (mc == null) return;\n"
+                "        AsyncPump p;\n"
+                "        synchronized (sPumps) { p = sPumps.get(mc); }\n"
+                "        if (p == null) { mc.flush(); return; }\n"
+                "        synchronized (p.lock) { p.active = false; p.gen++; p.handler.removeCallbacks(p); mc.flush(); }\n"
+                "    }\n"
+                "    public static void stop(MediaCodec mc) {\n"
+                "        if (mc == null) return;\n"
+                "        AsyncPump p;\n"
+                "        synchronized (sPumps) { p = sPumps.get(mc); }\n"
+                "        if (p != null) {\n"
+                "            synchronized (p.lock) { p.active = false; p.started = false; p.gen++; p.handler.removeCallbacks(p); mc.stop(); return; }\n"
+                "        }\n"
+                "        mc.stop();\n"
+                "    }\n"
+                "    public static void release(MediaCodec mc) {\n"
+                "        if (mc == null) return;\n"
+                "        AsyncPump p;\n"
+                "        synchronized (sPumps) { p = sPumps.remove(mc); }\n"
+                "        if (p != null) {\n"
+                "            synchronized (p.lock) { p.active = false; p.started = false; p.released = true; p.gen++; p.handler.removeCallbacks(p); mc.release(); return; }\n"
+                "        }\n"
+                "        mc.release();\n"
+                "    }\n"
+                "}\n"
+            )
         if nt != t:
             open(fp, "w", encoding="utf-8").write(nt)
 
@@ -779,28 +1055,97 @@ public class AtomicFile {
 # =========================================================================
 add("j$/view/Choreographer.java", """
 package j$.view;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.WeakHashMap;
 public final class Choreographer {
     public interface FrameCallback {
         void doFrame(long frameTimeNanos);
     }
+    private static volatile boolean sReflInit;
+    private static Method sGetInst, sPostCb, sPostCbDelayed, sRemoveCb;
+    private static Class<?> sCbIface;
+    private static void ensureRefl() {
+        if (sReflInit) return;
+        synchronized (Choreographer.class) {
+            if (sReflInit) return;
+            if (Build.VERSION.SDK_INT >= 16) {
+                try {
+                    Class<?> cls = Class.forName("android.view.Choreographer");
+                    Class<?> cb = Class.forName("android.view.Choreographer$FrameCallback");
+                    sGetInst = cls.getMethod("getInstance");
+                    sPostCb = cls.getMethod("postFrameCallback", cb);
+                    sPostCbDelayed = cls.getMethod("postFrameCallbackDelayed", cb, long.class);
+                    sRemoveCb = cls.getMethod("removeFrameCallback", cb);
+                    sCbIface = cb;
+                } catch (Throwable ignored) {}
+            }
+            sReflInit = true;
+        }
+    }
     private static final ThreadLocal<Choreographer> sThreadInstance = new ThreadLocal<Choreographer>() {
         @Override protected Choreographer initialValue() {
+            ensureRefl();
+            Object real = null;
+            if (sGetInst != null && Looper.myLooper() != null) {
+                try { real = sGetInst.invoke(null); } catch (Throwable ignored) {}
+            }
             Looper l = Looper.myLooper();
             if (l == null) l = Looper.getMainLooper();
-            return new Choreographer(l);
+            return new Choreographer(l, real);
         }
     };
     private final Handler mHandler;
-    private final Map<FrameCallback, Runnable> mCallbacks = new HashMap<FrameCallback, Runnable>();
-    private Choreographer(Looper looper) { mHandler = new Handler(looper); }
+    private final Object mReal;
+    private final Map<FrameCallback, Runnable> mCallbacks;
+    private final WeakHashMap<FrameCallback, Object> mProxies;
+    private Choreographer(Looper looper, Object real) {
+        mHandler = new Handler(looper);
+        mReal = real;
+        mCallbacks = (real == null) ? new HashMap<FrameCallback, Runnable>() : null;
+        mProxies = (real != null) ? new WeakHashMap<FrameCallback, Object>() : null;
+    }
     public static Choreographer getInstance() { return sThreadInstance.get(); }
-    public void postFrameCallback(final FrameCallback callback) { postFrameCallbackDelayed(callback, 0L); }
+    private Object getOrCreateProxy(final FrameCallback callback) {
+        synchronized (mProxies) {
+            Object p = mProxies.get(callback);
+            if (p != null) return p;
+            p = Proxy.newProxyInstance(sCbIface.getClassLoader(), new Class<?>[] { sCbIface }, new InvocationHandler() {
+                @Override public Object invoke(Object proxy, Method m, Object[] args) {
+                    if ("doFrame".equals(m.getName()) && args != null && args.length > 0 && args[0] instanceof Long) {
+                        callback.doFrame(((Long) args[0]).longValue());
+                    }
+                    return null;
+                }
+            });
+            mProxies.put(callback, p);
+            return p;
+        }
+    }
+    public void postFrameCallback(final FrameCallback callback) {
+        if (callback == null) return;
+        if (mReal != null && sPostCb != null) {
+            try {
+                sPostCb.invoke(mReal, getOrCreateProxy(callback));
+                return;
+            } catch (Throwable ignored) {}
+        }
+        postFrameCallbackDelayed(callback, 0L);
+    }
     public void postFrameCallbackDelayed(final FrameCallback callback, long delayMillis) {
         if (callback == null) return;
+        if (mReal != null && sPostCbDelayed != null) {
+            try {
+                sPostCbDelayed.invoke(mReal, getOrCreateProxy(callback), Long.valueOf(delayMillis));
+                return;
+            } catch (Throwable ignored) {}
+        }
         removeFrameCallback(callback);
         Runnable r = new Runnable() {
             @Override public void run() {
@@ -813,6 +1158,14 @@ public final class Choreographer {
     }
     public void removeFrameCallback(FrameCallback callback) {
         if (callback == null) return;
+        if (mReal != null && sRemoveCb != null) {
+            Object p;
+            synchronized (mProxies) { p = mProxies.get(callback); }
+            if (p != null) {
+                try { sRemoveCb.invoke(mReal, p); } catch (Throwable ignored) {}
+            }
+            return;
+        }
         Runnable r;
         synchronized (mCallbacks) { r = mCallbacks.remove(callback); }
         if (r != null) mHandler.removeCallbacks(r);
@@ -974,12 +1327,15 @@ public final class IcsMediaConfig {
     private static final WeakHashMap<SurfaceHolder, int[]> sSurfaceStates = new WeakHashMap<SurfaceHolder, int[]>();
 
     private static native void nativeInitIcsX86();
+    private static native void nativeApplyCodecToggle();
 
     public static void init(Context ctx) {
         if (ctx != null && sAppContext == null) {
             sAppContext = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
-            // Preload libEG_.so so dlopen("libEG_.so") in libmonochrome.so resolves immediately on API 14-23
+            // Preload libEG_.so & libOpenKKES.so so dlopen("libEG_.so") and dlopen("libOpenKKES.so")
+            // inside libmonochrome.so resolve immediately on Android 4.0-4.2 (where LD_LIBRARY_PATH omits app-lib)!
             try { System.loadLibrary("EG_"); } catch (Throwable ignored) {}
+            try { System.loadLibrary("OpenKKES"); } catch (Throwable ignored) {}
             // Only needed on Android 4.0-4.4 Dalvik x86 (ART on 5.0+ uses libsigchain SIGSEGV for NPEs & aligns stack to 16B)
             if (Build.VERSION.SDK_INT < 21) {
                 try { nativeInitIcsX86(); } catch (Throwable ignored) {}
@@ -988,6 +1344,18 @@ public final class IcsMediaConfig {
         if (!sRenderInitDone && sAppContext != null) {
             initRenderScale(sAppContext);
         }
+    }
+
+    /** Called right after System.loadLibrary("monochrome") so VP9/AV1 toggle can patch libmonochrome.so in memory. */
+    public static void onNativeLibraryLoaded() {
+        try {
+            Context c = sAppContext;
+            if (c != null) {
+                java.io.File f = new java.io.File(c.getFilesDir(), "ics_vp9_av1_on");
+                if (!f.exists()) return;
+            }
+            nativeApplyCodecToggle();
+        } catch (Throwable ignored) {}
     }
 
     /**
@@ -1013,8 +1381,11 @@ public final class IcsMediaConfig {
 
     public static void postRequestLayout(final android.view.View v) {
         if (v == null) return;
-        final Runnable r = new Runnable() {
+        final Runnable fixPass = new Runnable() {
+            private int mPass = 0;
             public void run() {
+                int pass = mPass++;
+                boolean fixed = false;
                 try {
                     if (v instanceof android.view.ViewGroup) {
                         android.view.ViewGroup vg = (android.view.ViewGroup) v;
@@ -1028,6 +1399,7 @@ public final class IcsMediaConfig {
                                 if (c.getVisibility() == android.view.View.INVISIBLE
                                         && cn.indexOf("CompositorView") < 0) {
                                     c.setVisibility(android.view.View.VISIBLE);
+                                    fixed = true;
                                 }
                                 if (c.getVisibility() == android.view.View.VISIBLE
                                         && (c.getWidth() == 0 || c.getHeight() == 0)) {
@@ -1035,19 +1407,22 @@ public final class IcsMediaConfig {
                                     int hs = android.view.View.MeasureSpec.makeMeasureSpec(h, android.view.View.MeasureSpec.EXACTLY);
                                     c.measure(ws, hs);
                                     c.layout(0, 0, w, h);
+                                    fixed = true;
                                 }
                             }
                         }
                     }
-                    v.requestLayout();
-                    v.invalidate();
+                    if (pass == 0 || fixed) {
+                        v.requestLayout();
+                        v.invalidate();
+                    }
                 } catch (Throwable ignored) {}
             }
         };
         try {
-            v.post(r);
-            v.postDelayed(r, 120L);
-            v.postDelayed(r, 350L);
+            v.post(fixPass);
+            v.postDelayed(fixPass, 120L);
+            v.postDelayed(fixPass, 350L);
         } catch (Throwable ignored) {}
     }
 
@@ -1406,7 +1781,7 @@ public final class IcsMediaConfig {
             "--disable-breakpad",
             "--disk-cache-size=12582912",
             "--media-cache-size=8388608",
-            "--disable-features=BackForwardCache,UseWritePixelsYUV,UseAAudioDriver,FeedInteractiveRefresh,InterestFeedV2Autoplay,SpareRendererForSitePerProcess,Prerender2,OptimizationHints,OptimizationGuideModelDownloading,OptimizationGuideOnDeviceModel,OptimizationGuideFetching,PageEntitiesPageContentAnnotations,PageContentAnnotations,PaintPreviewShowOnStartup,CommerceHintAndroid,ShoppingList,PriceChangeModule,PriceInsights,TabResumptionModule,SafetyHub,SafetyHubMagicStack,MagicStackAndroid,Fledge,Topics,BrowsingTopics,AttributionReportingCrossAppWeb,BackgroundFetch,SpeculationRulesPrefetchFuture,AutofillServerCommunication,AutofillEnableAccountWalletStorage,LiveCaption,ReadAnything,ReadAloud,ReadAloudPlayback,LensStandalone,LensCameraAssistedSearch,WebFeed,HistoryEmbeddings,Compose,TabOrganization,AuxiliarySearchDonation,ContextualSearch,WebPayments,PrivacySandboxAdsAPIsOverride,MediaRouter,CastMediaRouteProvider,DialMediaRouteProvider"
+            "--disable-features=BackForwardCache,UseWritePixelsYUV,UseAAudioDriver,UseAAudioInput,FeedInteractiveRefresh,InterestFeedV2Autoplay,SpareRendererForSitePerProcess,AndroidWarmUpSpareRendererWithTimeout,Prerender2,Prerender2InNewTab,NoStatePrefetch,PreconnectToSearch,NavigationPredictor,SearchPrefetchServicePrefetching,SearchNavigationPrefetch,LoadingPredictorUseOptimizationGuide,LCPPAutoPreconnectLcpOrigin,OptimizationHints,OptimizationGuideModelDownloading,OptimizationGuideOnDeviceModel,OptimizationGuideFetching,PageEntitiesPageContentAnnotations,PageContentAnnotations,PaintPreviewShowOnStartup,SegmentationPlatform,PreloadMediaEngagementData,CommerceHintAndroid,CommerceMerchantViewer,ContextualPageActions,ShoppingList,PriceChangeModule,PriceInsights,TabResumptionModule,SafetyHub,SafetyHubMagicStack,MagicStackAndroid,Fledge,Topics,BrowsingTopics,AttributionReportingCrossAppWeb,BackgroundFetch,SpeculationRulesPrefetchFuture,AutofillServerCommunication,AutofillEnableAccountWalletStorage,LiveCaption,ReadAnything,ReadAloud,ReadAloudPlayback,LensStandalone,LensCameraAssistedSearch,WebFeed,HistoryEmbeddings,Compose,TabOrganization,AuxiliarySearchDonation,ContextualSearch,WebPayments,PrivacySandboxAdsAPIsOverride,PrivacySandboxSettings4,TrackingProtection3pcd,MediaRouter,CastMediaRouteProvider,DialMediaRouteProvider"
                 + (isDiscoverEnabled() ? "" : ",InterestFeedV2")
         };
         if (lowRam && !list.contains("--js-flags=--optimize-for-size")) {
@@ -1840,15 +2215,34 @@ public final class MediaCryptoException extends Exception {
 
 add("j$/media/MediaCrypto.java", """
 package j$.media;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Method;
 import java.util.UUID;
 public final class MediaCrypto {
+    private static volatile boolean sReflInit;
+    private static Constructor<?> sCtor;
+    private static Method sIsSupp, sReqSec, sRel;
+    private static void ensureRefl() {
+        if (sReflInit) return;
+        synchronized (MediaCrypto.class) {
+            if (sReflInit) return;
+            try {
+                Class<?> c = Class.forName("android.media.MediaCrypto");
+                sCtor = c.getConstructor(UUID.class, byte[].class);
+                sIsSupp = c.getMethod("isCryptoSchemeSupported", UUID.class);
+                sReqSec = c.getMethod("requiresSecureDecoderComponent", String.class);
+                sRel = c.getMethod("release");
+            } catch (Throwable ignored) {}
+            sReflInit = true;
+        }
+    }
     public final Object mReal;
     public MediaCrypto(UUID uuid, byte[] initData) throws MediaCryptoException {
         Object r = null;
         if (IcsMediaConfig.isHwVideoCodecEnabled()) {
+            ensureRefl();
             try {
-                Class<?> c = Class.forName("android.media.MediaCrypto");
-                r = c.getConstructor(UUID.class, byte[].class).newInstance(uuid, initData);
+                r = sCtor.newInstance(uuid, initData);
             } catch (Throwable t) {
                 throw new MediaCryptoException(t.toString());
             }
@@ -1859,21 +2253,18 @@ public final class MediaCrypto {
     }
     public static boolean isCryptoSchemeSupported(UUID uuid) {
         if (!IcsMediaConfig.isHwVideoCodecEnabled()) return false;
-        try {
-            return (Boolean) Class.forName("android.media.MediaCrypto")
-                .getMethod("isCryptoSchemeSupported", UUID.class).invoke(null, uuid);
-        } catch (Throwable t) { return false; }
+        ensureRefl();
+        if (sIsSupp == null) return false;
+        try { return ((Boolean) sIsSupp.invoke(null, uuid)).booleanValue(); } catch (Throwable t) { return false; }
     }
     public boolean requiresSecureDecoderComponent(String mime) {
-        if (mReal == null) return false;
-        try {
-            return (Boolean) mReal.getClass().getMethod("requiresSecureDecoderComponent", String.class).invoke(mReal, mime);
-        } catch (Throwable t) { return false; }
+        if (mReal == null || sReqSec == null) return false;
+        try { return ((Boolean) sReqSec.invoke(mReal, mime)).booleanValue(); } catch (Throwable t) { return false; }
     }
     public void setMediaDrmSession(byte[] sessionId) {}
     public void release() {
-        if (mReal != null) {
-            try { mReal.getClass().getMethod("release").invoke(mReal); } catch (Throwable ignored) {}
+        if (mReal != null && sRel != null) {
+            try { sRel.invoke(mReal); } catch (Throwable ignored) {}
         }
     }
 }
@@ -1881,6 +2272,7 @@ public final class MediaCrypto {
 
 add("j$/media/MediaFormat.java", """
 package j$.media;
+import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.util.HashMap;
 import java.util.Map;
@@ -1899,105 +2291,131 @@ public final class MediaFormat {
     public static final String KEY_CHANNEL_COUNT = "channel-count";
     public static final String KEY_IS_ADTS = "is-adts";
     public static final String KEY_DURATION = "durationUs";
+
+    private static volatile boolean sReflInit;
+    private static Class<?> sCls;
+    private static Method sCreateVideo, sCreateAudio, sContains, sGetInt, sGetLong, sGetFloat, sGetStr, sGetBuf;
+    private static Method sSetInt, sSetLong, sSetFloat, sSetStr, sSetBuf;
+    private static void ensureRefl() {
+        if (sReflInit) return;
+        synchronized (MediaFormat.class) {
+            if (sReflInit) return;
+            if (IcsMediaConfig.isApi16Plus()) {
+                try {
+                    sCls = Class.forName("android.media.MediaFormat");
+                    sCreateVideo = sCls.getMethod("createVideoFormat", String.class, int.class, int.class);
+                    sCreateAudio = sCls.getMethod("createAudioFormat", String.class, int.class, int.class);
+                    sContains = sCls.getMethod("containsKey", String.class);
+                    sGetInt = sCls.getMethod("getInteger", String.class);
+                    sGetLong = sCls.getMethod("getLong", String.class);
+                    sGetFloat = sCls.getMethod("getFloat", String.class);
+                    sGetStr = sCls.getMethod("getString", String.class);
+                    sGetBuf = sCls.getMethod("getByteBuffer", String.class);
+                    sSetInt = sCls.getMethod("setInteger", String.class, int.class);
+                    sSetLong = sCls.getMethod("setLong", String.class, long.class);
+                    sSetFloat = sCls.getMethod("setFloat", String.class, float.class);
+                    sSetStr = sCls.getMethod("setString", String.class, String.class);
+                    sSetBuf = sCls.getMethod("setByteBuffer", String.class, ByteBuffer.class);
+                } catch (Throwable ignored) {}
+            }
+            sReflInit = true;
+        }
+    }
+
     public final Object mReal;
     private final Map<String, Object> mMap = new HashMap<String, Object>();
 
     public MediaFormat() {
         Object r = null;
-        if (IcsMediaConfig.isApi16Plus()) {
-            try { r = Class.forName("android.media.MediaFormat").newInstance(); } catch (Throwable ignored) {}
+        ensureRefl();
+        if (sCls != null) {
+            try { r = sCls.newInstance(); } catch (Throwable ignored) {}
         }
         mReal = r;
     }
-    public MediaFormat(Object real) { mReal = real; }
+    public MediaFormat(Object real) { ensureRefl(); mReal = real; }
     public static MediaFormat createVideoFormat(String mime, int width, int height) {
-        if (IcsMediaConfig.isApi16Plus()) {
-            try {
-                Object r = Class.forName("android.media.MediaFormat")
-                    .getMethod("createVideoFormat", String.class, int.class, int.class).invoke(null, mime, width, height);
-                return new MediaFormat(r);
-            } catch (Throwable ignored) {}
+        ensureRefl();
+        if (sCreateVideo != null) {
+            try { return new MediaFormat(sCreateVideo.invoke(null, mime, Integer.valueOf(width), Integer.valueOf(height))); } catch (Throwable ignored) {}
         }
         MediaFormat f = new MediaFormat();
         f.setString(KEY_MIME, mime); f.setInteger(KEY_WIDTH, width); f.setInteger(KEY_HEIGHT, height);
         return f;
     }
     public static MediaFormat createAudioFormat(String mime, int sampleRate, int channelCount) {
-        if (IcsMediaConfig.isApi16Plus()) {
-            try {
-                Object r = Class.forName("android.media.MediaFormat")
-                    .getMethod("createAudioFormat", String.class, int.class, int.class).invoke(null, mime, sampleRate, channelCount);
-                return new MediaFormat(r);
-            } catch (Throwable ignored) {}
+        ensureRefl();
+        if (sCreateAudio != null) {
+            try { return new MediaFormat(sCreateAudio.invoke(null, mime, Integer.valueOf(sampleRate), Integer.valueOf(channelCount))); } catch (Throwable ignored) {}
         }
         MediaFormat f = new MediaFormat();
         f.setString(KEY_MIME, mime); f.setInteger(KEY_SAMPLE_RATE, sampleRate); f.setInteger(KEY_CHANNEL_COUNT, channelCount);
         return f;
     }
     public boolean containsKey(String name) {
-        if (mReal != null) {
-            try { return (Boolean) mReal.getClass().getMethod("containsKey", String.class).invoke(mReal, name); } catch (Throwable ignored) {}
+        if (mReal != null && sContains != null) {
+            try { return ((Boolean) sContains.invoke(mReal, name)).booleanValue(); } catch (Throwable ignored) {}
         }
         return mMap.containsKey(name);
     }
     public int getInteger(String name) {
-        if (mReal != null) {
-            try { return (Integer) mReal.getClass().getMethod("getInteger", String.class).invoke(mReal, name); } catch (Throwable ignored) {}
+        if (mReal != null && sGetInt != null) {
+            try { return ((Integer) sGetInt.invoke(mReal, name)).intValue(); } catch (Throwable ignored) {}
         }
         Object v = mMap.get(name); return v instanceof Number ? ((Number) v).intValue() : 0;
     }
     public long getLong(String name) {
-        if (mReal != null) {
-            try { return (Long) mReal.getClass().getMethod("getLong", String.class).invoke(mReal, name); } catch (Throwable ignored) {}
+        if (mReal != null && sGetLong != null) {
+            try { return ((Long) sGetLong.invoke(mReal, name)).longValue(); } catch (Throwable ignored) {}
         }
         Object v = mMap.get(name); return v instanceof Number ? ((Number) v).longValue() : 0L;
     }
     public float getFloat(String name) {
-        if (mReal != null) {
-            try { return (Float) mReal.getClass().getMethod("getFloat", String.class).invoke(mReal, name); } catch (Throwable ignored) {}
+        if (mReal != null && sGetFloat != null) {
+            try { return ((Float) sGetFloat.invoke(mReal, name)).floatValue(); } catch (Throwable ignored) {}
         }
         Object v = mMap.get(name); return v instanceof Number ? ((Number) v).floatValue() : 0f;
     }
     public String getString(String name) {
-        if (mReal != null) {
-            try { return (String) mReal.getClass().getMethod("getString", String.class).invoke(mReal, name); } catch (Throwable ignored) {}
+        if (mReal != null && sGetStr != null) {
+            try { return (String) sGetStr.invoke(mReal, name); } catch (Throwable ignored) {}
         }
         Object v = mMap.get(name); return v instanceof String ? (String) v : null;
     }
     public ByteBuffer getByteBuffer(String name) {
-        if (mReal != null) {
-            try { return (ByteBuffer) mReal.getClass().getMethod("getByteBuffer", String.class).invoke(mReal, name); } catch (Throwable ignored) {}
+        if (mReal != null && sGetBuf != null) {
+            try { return (ByteBuffer) sGetBuf.invoke(mReal, name); } catch (Throwable ignored) {}
         }
         Object v = mMap.get(name); return v instanceof ByteBuffer ? (ByteBuffer) v : null;
     }
     public void setInteger(String name, int value) {
-        mMap.put(name, value);
-        if (mReal != null) {
-            try { mReal.getClass().getMethod("setInteger", String.class, int.class).invoke(mReal, name, value); } catch (Throwable ignored) {}
+        mMap.put(name, Integer.valueOf(value));
+        if (mReal != null && sSetInt != null) {
+            try { sSetInt.invoke(mReal, name, Integer.valueOf(value)); } catch (Throwable ignored) {}
         }
     }
     public void setLong(String name, long value) {
-        mMap.put(name, value);
-        if (mReal != null) {
-            try { mReal.getClass().getMethod("setLong", String.class, long.class).invoke(mReal, name, value); } catch (Throwable ignored) {}
+        mMap.put(name, Long.valueOf(value));
+        if (mReal != null && sSetLong != null) {
+            try { sSetLong.invoke(mReal, name, Long.valueOf(value)); } catch (Throwable ignored) {}
         }
     }
     public void setFloat(String name, float value) {
-        mMap.put(name, value);
-        if (mReal != null) {
-            try { mReal.getClass().getMethod("setFloat", String.class, float.class).invoke(mReal, name, value); } catch (Throwable ignored) {}
+        mMap.put(name, Float.valueOf(value));
+        if (mReal != null && sSetFloat != null) {
+            try { sSetFloat.invoke(mReal, name, Float.valueOf(value)); } catch (Throwable ignored) {}
         }
     }
     public void setString(String name, String value) {
         mMap.put(name, value);
-        if (mReal != null) {
-            try { mReal.getClass().getMethod("setString", String.class, String.class).invoke(mReal, name, value); } catch (Throwable ignored) {}
+        if (mReal != null && sSetStr != null) {
+            try { sSetStr.invoke(mReal, name, value); } catch (Throwable ignored) {}
         }
     }
     public void setByteBuffer(String name, ByteBuffer bytes) {
         mMap.put(name, bytes);
-        if (mReal != null) {
-            try { mReal.getClass().getMethod("setByteBuffer", String.class, ByteBuffer.class).invoke(mReal, name, bytes); } catch (Throwable ignored) {}
+        if (mReal != null && sSetBuf != null) {
+            try { sSetBuf.invoke(mReal, name, bytes); } catch (Throwable ignored) {}
         }
     }
     public void removeKey(String name) { mMap.remove(name); }
@@ -2008,7 +2426,32 @@ public final class MediaFormat {
 add("j$/media/MediaCodecInfo.java", """
 package j$.media;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 public final class MediaCodecInfo {
+    private static volatile boolean sReflInit;
+    private static Method sGetName, sIsEncoder, sGetTypes, sGetCaps, sIsFeatSupp;
+    private static Field sColorFormats, sProfileLevels, sCplProfile, sCplLevel;
+    private static void ensureRefl() {
+        if (sReflInit) return;
+        synchronized (MediaCodecInfo.class) {
+            if (sReflInit) return;
+            try {
+                Class<?> mci = Class.forName("android.media.MediaCodecInfo");
+                sGetName = mci.getMethod("getName");
+                sIsEncoder = mci.getMethod("isEncoder");
+                sGetTypes = mci.getMethod("getSupportedTypes");
+                sGetCaps = mci.getMethod("getCapabilitiesForType", String.class);
+                Class<?> cc = Class.forName("android.media.MediaCodecInfo$CodecCapabilities");
+                sColorFormats = cc.getField("colorFormats");
+                sProfileLevels = cc.getField("profileLevels");
+                try { sIsFeatSupp = cc.getMethod("isFeatureSupported", String.class); } catch (Throwable ignored) {}
+                Class<?> cpl = Class.forName("android.media.MediaCodecInfo$CodecProfileLevel");
+                sCplProfile = cpl.getField("profile");
+                sCplLevel = cpl.getField("level");
+            } catch (Throwable ignored) {}
+            sReflInit = true;
+        }
+    }
     public static final class CodecProfileLevel {
         public int profile;
         public int level;
@@ -2018,56 +2461,72 @@ public final class MediaCodecInfo {
         public CodecProfileLevel[] profileLevels = new CodecProfileLevel[0];
         public final Object mReal;
         public CodecCapabilities(Object real) {
+            ensureRefl();
             mReal = real;
             if (real != null) {
                 try {
-                    int[] cf = (int[]) real.getClass().getField("colorFormats").get(real);
-                    if (cf != null) colorFormats = cf;
+                    if (sColorFormats != null) {
+                        int[] cf = (int[]) sColorFormats.get(real);
+                        if (cf != null) colorFormats = cf;
+                    }
                 } catch (Throwable ignored) {}
                 try {
-                    Object[] pls = (Object[]) real.getClass().getField("profileLevels").get(real);
-                    if (pls != null) {
-                        profileLevels = new CodecProfileLevel[pls.length];
-                        for (int i = 0; i < pls.length; i++) {
-                            CodecProfileLevel cpl = new CodecProfileLevel();
-                            if (pls[i] != null) {
-                                cpl.profile = pls[i].getClass().getField("profile").getInt(pls[i]);
-                                cpl.level = pls[i].getClass().getField("level").getInt(pls[i]);
+                    if (sProfileLevels != null && sCplProfile != null && sCplLevel != null) {
+                        Object[] pls = (Object[]) sProfileLevels.get(real);
+                        if (pls != null) {
+                            profileLevels = new CodecProfileLevel[pls.length];
+                            for (int i = 0; i < pls.length; i++) {
+                                CodecProfileLevel cpl = new CodecProfileLevel();
+                                if (pls[i] != null) {
+                                    cpl.profile = sCplProfile.getInt(pls[i]);
+                                    cpl.level = sCplLevel.getInt(pls[i]);
+                                }
+                                profileLevels[i] = cpl;
                             }
-                            profileLevels[i] = cpl;
                         }
                     }
                 } catch (Throwable ignored) {}
             }
         }
-        public boolean isFeatureSupported(String name) { return false; }
+        public boolean isFeatureSupported(String name) {
+            if (mReal != null && sIsFeatSupp != null && name != null) {
+                try { return ((Boolean) sIsFeatSupp.invoke(mReal, name)).booleanValue(); } catch (Throwable ignored) {}
+            }
+            return false;
+        }
         public boolean isFeatureRequired(String name) { return false; }
         public VideoCapabilities getVideoCapabilities() { return new VideoCapabilities(); }
         public EncoderCapabilities getEncoderCapabilities() { return new EncoderCapabilities(); }
     }
     public final Object mReal;
-    public MediaCodecInfo(Object real) { mReal = real; }
+    public MediaCodecInfo(Object real) { ensureRefl(); mReal = real; }
     public String getName() {
-        if (mReal == null) return "";
-        try { return (String) mReal.getClass().getMethod("getName").invoke(mReal); } catch (Throwable t) { return ""; }
+        if (mReal == null || sGetName == null) return "";
+        try {
+            String n = (String) sGetName.invoke(mReal);
+            return n != null ? n : "";
+        } catch (Throwable t) { return ""; }
     }
-    public boolean isHardwareAccelerated() { return false; }
-    public boolean isSoftwareOnly() { return true; }
+    public boolean isHardwareAccelerated() {
+        String n = getName();
+        return n.length() > 0 && !n.startsWith("OMX.google.") && !n.startsWith("c2.android.");
+    }
+    public boolean isSoftwareOnly() { return !isHardwareAccelerated(); }
     public boolean isAlias() { return false; }
-    public boolean isVendor() { return false; }
+    public boolean isVendor() { return isHardwareAccelerated(); }
     public boolean isEncoder() {
-        if (mReal == null) return false;
-        try { return (Boolean) mReal.getClass().getMethod("isEncoder").invoke(mReal); } catch (Throwable t) { return false; }
+        if (mReal == null || sIsEncoder == null) return false;
+        try { return ((Boolean) sIsEncoder.invoke(mReal)).booleanValue(); } catch (Throwable t) { return false; }
     }
     public String[] getSupportedTypes() {
-        if (mReal == null) return new String[0];
+        if (mReal == null || sGetTypes == null) return new String[0];
         try {
-            String[] types = (String[]) mReal.getClass().getMethod("getSupportedTypes").invoke(mReal);
+            String[] types = (String[]) sGetTypes.invoke(mReal);
             return types != null ? types : new String[0];
         } catch (Throwable t) { return new String[0]; }
     }
     public CodecCapabilities getCapabilitiesForType(String type) {
-        if (mReal == null || type == null) return null;
+        if (mReal == null || type == null || sGetCaps == null) return null;
         String[] types = getSupportedTypes();
         boolean match = false;
         for (int i = 0; i < types.length; i++) {
@@ -2075,7 +2534,7 @@ public final class MediaCodecInfo {
         }
         if (!match) return null;
         try {
-            Object caps = mReal.getClass().getMethod("getCapabilitiesForType", String.class).invoke(mReal, type);
+            Object caps = sGetCaps.invoke(mReal, type);
             return caps != null ? new CodecCapabilities(caps) : null;
         } catch (Throwable t) { return null; }
     }
@@ -2084,20 +2543,37 @@ public final class MediaCodecInfo {
 
 add("j$/media/MediaCodecList.java", """
 package j$.media;
+import java.lang.reflect.Method;
 public final class MediaCodecList {
     public static final int REGULAR_CODECS = 0;
     public static final int ALL_CODECS = 1;
+    private static volatile boolean sReflInit;
+    private static Method sGetCount, sGetInfoAt;
+    private static void ensureRefl() {
+        if (sReflInit) return;
+        synchronized (MediaCodecList.class) {
+            if (sReflInit) return;
+            try {
+                Class<?> c = Class.forName("android.media.MediaCodecList");
+                sGetCount = c.getMethod("getCodecCount");
+                sGetInfoAt = c.getMethod("getCodecInfoAt", int.class);
+            } catch (Throwable ignored) {}
+            sReflInit = true;
+        }
+    }
     public MediaCodecList(int kind) {}
     public static int getCodecCount() {
         if (!IcsMediaConfig.isHwVideoCodecEnabled()) return 0;
-        try {
-            return (Integer) Class.forName("android.media.MediaCodecList").getMethod("getCodecCount").invoke(null);
-        } catch (Throwable t) { return 0; }
+        ensureRefl();
+        if (sGetCount == null) return 0;
+        try { return ((Integer) sGetCount.invoke(null)).intValue(); } catch (Throwable t) { return 0; }
     }
     public static MediaCodecInfo getCodecInfoAt(int index) {
         if (!IcsMediaConfig.isHwVideoCodecEnabled()) return null;
+        ensureRefl();
+        if (sGetInfoAt == null) return null;
         try {
-            Object info = Class.forName("android.media.MediaCodecList").getMethod("getCodecInfoAt", int.class).invoke(null, index);
+            Object info = sGetInfoAt.invoke(null, Integer.valueOf(index));
             return info != null ? new MediaCodecInfo(info) : null;
         } catch (Throwable t) { return null; }
     }
@@ -2155,48 +2631,61 @@ public final class MediaCodec {
 
     public final Object mReal;
     private final Object mRealBufInfo;
-    private static boolean sReflInit;
+    private final String mHintName;
+    private final String mHintMime;
+    private final boolean mHintEncoder;
+    private MediaCodecInfo mCachedInfo;
+    private static volatile boolean sReflInit;
     private static Class<?> sMcCls, sMfCls, sMcrCls, sBiCls;
     private static java.lang.reflect.Method sCreateDec, sCreateEnc, sCreateByName, sConfigure, sStart, sStop, sFlush, sRelease;
     private static java.lang.reflect.Method sCreateInSurf, sSignalEos, sGetInBufs, sGetOutBufs, sDeqIn, sQIn, sDeqOut, sGetOutFmt, sRelOut, sSetParams, sSetScale;
+    private static java.lang.reflect.Method sGetName, sGetCodecInfo;
     private static java.lang.reflect.Field sBiOff, sBiSz, sBiPts, sBiFlg;
 
     private static void ensureRefl() {
         if (sReflInit) return;
-        sReflInit = true;
-        try {
-            sMcCls = Class.forName("android.media.MediaCodec");
-            sMfCls = Class.forName("android.media.MediaFormat");
-            sMcrCls = Class.forName("android.media.MediaCrypto");
-            sBiCls = Class.forName("android.media.MediaCodec$BufferInfo");
-            sCreateDec = sMcCls.getMethod("createDecoderByType", String.class);
-            sCreateEnc = sMcCls.getMethod("createEncoderByType", String.class);
-            sCreateByName = sMcCls.getMethod("createByCodecName", String.class);
-            sConfigure = sMcCls.getMethod("configure", sMfCls, Surface.class, sMcrCls, int.class);
-            sStart = sMcCls.getMethod("start");
-            sStop = sMcCls.getMethod("stop");
-            sFlush = sMcCls.getMethod("flush");
-            sRelease = sMcCls.getMethod("release");
-            sGetInBufs = sMcCls.getMethod("getInputBuffers");
-            sGetOutBufs = sMcCls.getMethod("getOutputBuffers");
-            sDeqIn = sMcCls.getMethod("dequeueInputBuffer", long.class);
-            sQIn = sMcCls.getMethod("queueInputBuffer", int.class, int.class, int.class, long.class, int.class);
-            sDeqOut = sMcCls.getMethod("dequeueOutputBuffer", sBiCls, long.class);
-            sGetOutFmt = sMcCls.getMethod("getOutputFormat");
-            sRelOut = sMcCls.getMethod("releaseOutputBuffer", int.class, boolean.class);
-            sSetScale = sMcCls.getMethod("setVideoScalingMode", int.class);
-            sBiOff = sBiCls.getField("offset");
-            sBiSz = sBiCls.getField("size");
-            sBiPts = sBiCls.getField("presentationTimeUs");
-            sBiFlg = sBiCls.getField("flags");
-            try { sCreateInSurf = sMcCls.getMethod("createInputSurface"); } catch (Throwable ignored) {}
-            try { sSignalEos = sMcCls.getMethod("signalEndOfInputStream"); } catch (Throwable ignored) {}
-            try { sSetParams = sMcCls.getMethod("setParameters", Bundle.class); } catch (Throwable ignored) {}
-        } catch (Throwable ignored) {}
+        synchronized (MediaCodec.class) {
+            if (sReflInit) return;
+            try {
+                sMcCls = Class.forName("android.media.MediaCodec");
+                sMfCls = Class.forName("android.media.MediaFormat");
+                sMcrCls = Class.forName("android.media.MediaCrypto");
+                sBiCls = Class.forName("android.media.MediaCodec$BufferInfo");
+                sCreateDec = sMcCls.getMethod("createDecoderByType", String.class);
+                sCreateEnc = sMcCls.getMethod("createEncoderByType", String.class);
+                sCreateByName = sMcCls.getMethod("createByCodecName", String.class);
+                sConfigure = sMcCls.getMethod("configure", sMfCls, Surface.class, sMcrCls, int.class);
+                sStart = sMcCls.getMethod("start");
+                sStop = sMcCls.getMethod("stop");
+                sFlush = sMcCls.getMethod("flush");
+                sRelease = sMcCls.getMethod("release");
+                sGetInBufs = sMcCls.getMethod("getInputBuffers");
+                sGetOutBufs = sMcCls.getMethod("getOutputBuffers");
+                sDeqIn = sMcCls.getMethod("dequeueInputBuffer", long.class);
+                sQIn = sMcCls.getMethod("queueInputBuffer", int.class, int.class, int.class, long.class, int.class);
+                sDeqOut = sMcCls.getMethod("dequeueOutputBuffer", sBiCls, long.class);
+                sGetOutFmt = sMcCls.getMethod("getOutputFormat");
+                sRelOut = sMcCls.getMethod("releaseOutputBuffer", int.class, boolean.class);
+                sSetScale = sMcCls.getMethod("setVideoScalingMode", int.class);
+                sBiOff = sBiCls.getField("offset");
+                sBiSz = sBiCls.getField("size");
+                sBiPts = sBiCls.getField("presentationTimeUs");
+                sBiFlg = sBiCls.getField("flags");
+                try { sCreateInSurf = sMcCls.getMethod("createInputSurface"); } catch (Throwable ignored) {}
+                try { sSignalEos = sMcCls.getMethod("signalEndOfInputStream"); } catch (Throwable ignored) {}
+                try { sSetParams = sMcCls.getMethod("setParameters", Bundle.class); } catch (Throwable ignored) {}
+                try { sGetName = sMcCls.getMethod("getName"); } catch (Throwable ignored) {}
+                try { sGetCodecInfo = sMcCls.getMethod("getCodecInfo"); } catch (Throwable ignored) {}
+            } catch (Throwable ignored) {}
+            sReflInit = true;
+        }
     }
 
-    private MediaCodec(Object real) {
+    private MediaCodec(Object real, String hintName, String hintMime, boolean hintEncoder) {
         mReal = real;
+        mHintName = hintName;
+        mHintMime = hintMime;
+        mHintEncoder = hintEncoder;
         Object rbi = null;
         if (real != null && sBiCls != null) {
             try { rbi = sBiCls.newInstance(); } catch (Throwable ignored) {}
@@ -2209,7 +2698,7 @@ public final class MediaCodec {
         ensureRefl();
         try {
             Object r = sCreateDec.invoke(null, type);
-            return new MediaCodec(r);
+            return new MediaCodec(r, null, type, false);
         } catch (Throwable t) { throw new IOException(t.toString()); }
     }
     public static MediaCodec createEncoderByType(String type) throws IOException {
@@ -2217,7 +2706,7 @@ public final class MediaCodec {
         ensureRefl();
         try {
             Object r = sCreateEnc.invoke(null, type);
-            return new MediaCodec(r);
+            return new MediaCodec(r, null, type, true);
         } catch (Throwable t) { throw new IOException(t.toString()); }
     }
     public static MediaCodec createByCodecName(String name) throws IOException {
@@ -2225,13 +2714,13 @@ public final class MediaCodec {
         ensureRefl();
         try {
             Object r = sCreateByName.invoke(null, name);
-            return new MediaCodec(r);
+            return new MediaCodec(r, name, null, false);
         } catch (Throwable t) { throw new IOException(t.toString()); }
     }
     public void configure(MediaFormat format, Surface surface, MediaCrypto crypto, int flags) {
         if (mReal == null || sConfigure == null) return;
         try {
-            sConfigure.invoke(mReal, format != null ? format.mReal : null, surface, crypto != null ? crypto.mReal : null, flags);
+            sConfigure.invoke(mReal, format != null ? format.mReal : null, surface, crypto != null ? crypto.mReal : null, Integer.valueOf(flags));
         } catch (Throwable t) { throw new RuntimeException(t); }
     }
     public void start() {
@@ -2269,11 +2758,11 @@ public final class MediaCodec {
     }
     public int dequeueInputBuffer(long timeoutUs) {
         if (mReal == null || sDeqIn == null) return INFO_TRY_AGAIN_LATER;
-        try { return (Integer) sDeqIn.invoke(mReal, timeoutUs); } catch (Throwable t) { return INFO_TRY_AGAIN_LATER; }
+        try { return ((Integer) sDeqIn.invoke(mReal, Long.valueOf(timeoutUs))).intValue(); } catch (Throwable t) { return INFO_TRY_AGAIN_LATER; }
     }
     public void queueInputBuffer(int index, int offset, int size, long ptsUs, int flags) {
         if (mReal == null || sQIn == null) return;
-        try { sQIn.invoke(mReal, index, offset, size, ptsUs, flags); } catch (Throwable ignored) {}
+        try { sQIn.invoke(mReal, Integer.valueOf(index), Integer.valueOf(offset), Integer.valueOf(size), Long.valueOf(ptsUs), Integer.valueOf(flags)); } catch (Throwable ignored) {}
     }
     public void queueSecureInputBuffer(int index, int offset, CryptoInfo info, long ptsUs, int flags) {
         queueInputBuffer(index, offset, 0, ptsUs, flags);
@@ -2281,7 +2770,7 @@ public final class MediaCodec {
     public int dequeueOutputBuffer(BufferInfo info, long timeoutUs) {
         if (mReal == null || sDeqOut == null || mRealBufInfo == null) return INFO_TRY_AGAIN_LATER;
         try {
-            int res = (Integer) sDeqOut.invoke(mReal, mRealBufInfo, timeoutUs);
+            int res = ((Integer) sDeqOut.invoke(mReal, mRealBufInfo, Long.valueOf(timeoutUs))).intValue();
             if (info != null && res >= 0) {
                 info.offset = sBiOff.getInt(mRealBufInfo);
                 info.size = sBiSz.getInt(mRealBufInfo);
@@ -2300,18 +2789,59 @@ public final class MediaCodec {
     }
     public void releaseOutputBuffer(int index, boolean render) {
         if (mReal == null || sRelOut == null) return;
-        try { sRelOut.invoke(mReal, index, render); } catch (Throwable ignored) {}
+        try { sRelOut.invoke(mReal, Integer.valueOf(index), Boolean.valueOf(render)); } catch (Throwable ignored) {}
     }
     public void setParameters(Bundle params) {
         if (mReal == null || sSetParams == null) return;
         try { sSetParams.invoke(mReal, params); } catch (Throwable ignored) {}
     }
-    public String getName() { return ""; }
-    public MediaCodecInfo getCodecInfo() { return new MediaCodecInfo(null); }
+    public String getName() {
+        if (mReal != null && sGetName != null) {
+            try {
+                String n = (String) sGetName.invoke(mReal);
+                if (n != null && n.length() > 0) return n;
+            } catch (Throwable ignored) {}
+        }
+        if (mHintName != null && mHintName.length() > 0) return mHintName;
+        MediaCodecInfo info = getCodecInfo();
+        return info != null ? info.getName() : "";
+    }
+    public MediaCodecInfo getCodecInfo() {
+        if (mCachedInfo != null) return mCachedInfo;
+        if (mReal != null && sGetCodecInfo != null) {
+            try {
+                Object ri = sGetCodecInfo.invoke(mReal);
+                if (ri != null) {
+                    mCachedInfo = new MediaCodecInfo(ri);
+                    return mCachedInfo;
+                }
+            } catch (Throwable ignored) {}
+        }
+        // API 16-17 fallback: match codec in MediaCodecList by name or mime so MediaCodecUtil never throws!
+        int cnt = MediaCodecList.getCodecCount();
+        for (int i = 0; i < cnt; i++) {
+            MediaCodecInfo info = MediaCodecList.getCodecInfoAt(i);
+            if (info == null) continue;
+            if (mHintName != null && mHintName.equalsIgnoreCase(info.getName())) {
+                mCachedInfo = info;
+                return info;
+            }
+            if (mHintName == null && mHintMime != null && info.isEncoder() == mHintEncoder) {
+                String[] types = info.getSupportedTypes();
+                for (int j = 0; j < types.length; j++) {
+                    if (mHintMime.equalsIgnoreCase(types[j])) {
+                        mCachedInfo = info;
+                        return info;
+                    }
+                }
+            }
+        }
+        return new MediaCodecInfo(null);
+    }
     public void detachOutputSurface() {}
     public void setVideoScalingMode(int mode) {
         if (mReal == null || sSetScale == null) return;
-        try { sSetScale.invoke(mReal, mode); } catch (Throwable ignored) {}
+        try { sSetScale.invoke(mReal, Integer.valueOf(mode)); } catch (Throwable ignored) {}
     }
 }
 """)
@@ -2623,12 +3153,18 @@ public final class AndroidIcsCompat {
         return cr != null ? cr.openFileDescriptor(u, mode) : null;
     }
     public static void takePersistableUriPermission(ContentResolver cr, Uri u, int flags) {}
+    private static volatile boolean sCreateCfgInit;
+    private static java.lang.reflect.Method sCreateCfgCtx;
     public static Context createConfigurationContext(Context ctx, Configuration cfg) {
         if (ctx == null) return null;
         if (Build.VERSION.SDK_INT >= 17 && cfg != null) {
-            try {
-                return (Context) Context.class.getMethod("createConfigurationContext", Configuration.class).invoke(ctx, cfg);
-            } catch (Throwable ignored) {}
+            if (!sCreateCfgInit) {
+                try { sCreateCfgCtx = Context.class.getMethod("createConfigurationContext", Configuration.class); } catch (Throwable ignored) {}
+                sCreateCfgInit = true;
+            }
+            if (sCreateCfgCtx != null) {
+                try { return (Context) sCreateCfgCtx.invoke(ctx, cfg); } catch (Throwable ignored) {}
+            }
         }
         Context cur = ctx;
         while (cur instanceof ContextWrapper) {
@@ -2813,7 +3349,21 @@ public final class AndroidIcsCompat {
     public static long getElapsedRealtimeNanos(Location l) { return SystemClock.elapsedRealtime() * 1000000L; }
     public static boolean isFromMockProvider(Location l) { return false; }
     public static void dispatchMediaKeyEvent(AudioManager am, KeyEvent ev) {}
+    private static volatile boolean sAmPropInit;
+    private static java.lang.reflect.Method sAmGetProperty;
     public static String getProperty(AudioManager am, String key) {
+        if (am != null && key != null && Build.VERSION.SDK_INT >= 17) {
+            if (!sAmPropInit) {
+                try { sAmGetProperty = AudioManager.class.getMethod("getProperty", String.class); } catch (Throwable ignored) {}
+                sAmPropInit = true;
+            }
+            if (sAmGetProperty != null) {
+                try {
+                    String v = (String) sAmGetProperty.invoke(am, key);
+                    if (v != null && v.length() > 0) return v;
+                } catch (Throwable ignored) {}
+            }
+        }
         if ("android.media.property.OUTPUT_SAMPLE_RATE".equals(key)) return "44100";
         if ("android.media.property.OUTPUT_FRAMES_PER_BUFFER".equals(key)) return "512";
         return null;

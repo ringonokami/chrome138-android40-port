@@ -11,13 +11,14 @@ Porting toolkit and compatibility shims to run **Google Chrome 138** (originally
 - **Native C Shims (`build_shims_ics.py`)**:
   - `libaaudio.so`: AAudio / Android NDK API 21–26+ shim (AudioTrack / OpenSL ES fallback, `ASurfaceTexture`, `ATrace`, etc.)
   - `libmediandk.so`: MediaNDK (`AMediaCodec` / `AMediaFormat` / `AMediaCrypto`) compatibility layer
-  - `libOpenKKES.so`: OpenGL ES / EGL compatibility layer
-  - `libEG_.so`: EGL 1.4 wrapper that prevents GLES 3.0 `SIGSEGV` crashes on GLES 2.0-only Android 4.0–4.2 GPUs (e.g., Adreno 320) and handles surfaceless `eglMakeCurrent` via per-config 1×1 Pbuffers
+  - `libOpenKKES.so`: OpenSL ES audio compatibility wrapper (float32-to-PCM16 conversion, real `SL_IID_*` pointer translation for Android 4.0–4.2 `libwilhelm.so`, preloaded for Android 4.0–4.2 Bionic `dlopen`)
+  - `libEG_.so`: EGL 1.4 wrapper that prevents GLES 3.0 / missing-`EGL_KHR_fence_sync` `SIGSEGV` crashes on Android 4.0–4.2 GPUs (e.g., Adreno 320, ICS x86) and handles surfaceless `eglMakeCurrent` via per-config 1×1 Pbuffers
   - ELF patching for Android 4.0–4.3 `linker` (`PT_GNU_RELRO` removal, pure-BSS `PT_LOAD` merging, H.264 hardware-decode priority over software VP9/AV1)
 - **Java / Dalvik Compatibility Layer (`gen_icscompat.py`)**:
-  - 240+ `j$.*` compatibility classes compiled against `android-15.jar` into **DEX 035** for Dalvik
+  - 240+ `j$.*` compatibility classes compiled against `android-15.jar` into **DEX 035** for Dalvik (including hardware-VSync `Choreographer` delegation on API 16+ and `AudioTrack.getTimestamp()` playback-head fallback on API < 19)
   - `IcsMediaConfig` with built-in Settings toggles (`⋮` → Settings):
     - **HW Video Codec** toggle (API 16+)
+    - **VP9 / AV1 Video Codecs** toggle (default OFF on ARMv7 for H.264 hardware priority; dynamically restores VP9/AV1 in `libmonochrome.so` when enabled)
     - **Lightweight 720p Rendering** toggle (for high-resolution devices such as 1080p/1200p tablets)
     - **Show Discover Feed** toggle (default ON; turn OFF to reduce New Tab Page memory usage)
   - Forces Phone UI (`ToolbarPhone`) on Android 4.x `sw600dp` tablets to prevent tab-strip scaling glitches

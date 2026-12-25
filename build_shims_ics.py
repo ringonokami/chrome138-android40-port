@@ -91,21 +91,25 @@ typedef int (*fn_cond_timedwait)(pthread_cond_t *, pthread_mutex_t *, const stru
 static fn_cond_init real_cond_init = NULL;
 static fn_cond_destroy real_cond_destroy = NULL;
 static fn_cond_timedwait real_cond_timedwait = NULL;
+static pthread_once_t g_cond_fns_once = PTHREAD_ONCE_INIT;
 
-#define MONO_TABLE_SIZE 4096
+#define MONO_TABLE_SIZE 8192
 #define MONO_TABLE_MASK (MONO_TABLE_SIZE - 1)
 static pthread_mutex_t g_mono_lock = PTHREAD_MUTEX_INITIALIZER;
 static void *g_mono_conds[MONO_TABLE_SIZE];
 static const long ATTR_MONOTONIC_FLAG = 0x10000;
 
-static void ensure_real_cond_fns(void) {
-    if (__builtin_expect(real_cond_timedwait != NULL, 1)) return;
+static void init_real_cond_fns(void) {
     void *libc = dlopen("libc.so", RTLD_NOW);
     if (libc) {
         real_cond_init = (fn_cond_init)dlsym(libc, "pthread_cond_init");
         real_cond_destroy = (fn_cond_destroy)dlsym(libc, "pthread_cond_destroy");
         real_cond_timedwait = (fn_cond_timedwait)dlsym(libc, "pthread_cond_timedwait");
     }
+}
+
+static void ensure_real_cond_fns(void) {
+    pthread_once(&g_cond_fns_once, init_real_cond_fns);
 }
 
 static size_t ptr_hash(void *p) {
@@ -122,7 +126,8 @@ static void mono_cond_add(void *c) {
     size_t h = ptr_hash(c);
     for (size_t i = 0; i < MONO_TABLE_SIZE; i++) {
         size_t idx = (h + i) & MONO_TABLE_MASK;
-        if (g_mono_conds[idx] == c || g_mono_conds[idx] == NULL || g_mono_conds[idx] == (void*)1) {
+        if (g_mono_conds[idx] == c) break;
+        if (g_mono_conds[idx] == NULL) {
             g_mono_conds[idx] = c;
             break;
         }
@@ -130,6 +135,7 @@ static void mono_cond_add(void *c) {
     pthread_mutex_unlock(&g_mono_lock);
 }
 
+/* Backward-shift deletion: maintains open-addressing invariant with ZERO tombstones! */
 static void mono_cond_del(void *c) {
     if (!c) return;
     pthread_mutex_lock(&g_mono_lock);
@@ -138,7 +144,20 @@ static void mono_cond_del(void *c) {
         size_t idx = (h + i) & MONO_TABLE_MASK;
         if (g_mono_conds[idx] == NULL) break;
         if (g_mono_conds[idx] == c) {
-            g_mono_conds[idx] = (void*)1;
+            size_t hole = idx;
+            size_t cur = (hole + 1) & MONO_TABLE_MASK;
+            while (g_mono_conds[cur] != NULL) {
+                size_t want = ptr_hash(g_mono_conds[cur]);
+                /* Shift cur back into hole if hole lies cyclically in [want, cur) */
+                size_t d_hole = (hole - want) & MONO_TABLE_MASK;
+                size_t d_cur  = (cur  - want) & MONO_TABLE_MASK;
+                if (d_hole < d_cur) {
+                    g_mono_conds[hole] = g_mono_conds[cur];
+                    hole = cur;
+                }
+                cur = (cur + 1) & MONO_TABLE_MASK;
+            }
+            g_mono_conds[hole] = NULL;
             break;
         }
     }
@@ -1052,12 +1071,72 @@ int AHardwareBuffer_allocate(const void *desc, void **outBuffer) {
     return -38; /* -ENOSYS */
 }
 
+#include <sys/mman.h>
+static volatile int g_codec_toggle_done = 0;
+
+/* Called by IcsMediaConfig.onNativeLibraryLoaded() right AFTER libmonochrome.so is mapped!
+ * When the user enables "VP9 / AV1 Video Codecs" in Settings, restores video/webm, vp09, av01 in .rodata. */
+void Java_j_00024_media_IcsMediaConfig_nativeApplyCodecToggle(void *env, void *cls) {
+    (void)env; (void)cls;
+    if (g_codec_toggle_done) return;
+    g_codec_toggle_done = 1;
+    if (access("/data/data/com.androidics.chrome/files/ics_vp9_av1_on", F_OK) != 0) return;
+    FILE *fp = fopen("/proc/self/maps", "r");
+    if (!fp) return;
+    char line[512];
+    int patched = 0;
+    while (fgets(line, sizeof(line), fp) && patched < 3) {
+        if (!strstr(line, "libmonochrome.so")) continue;
+        unsigned long start = 0, end = 0;
+        char perms[8];
+        if (sscanf(line, "%lx-%lx %7s", &start, &end, perms) != 3) continue;
+        if (perms[0] != 'r') continue;
+        size_t map_len = (end > start) ? (size_t)(end - start) : 0;
+        if (map_len == 0 || map_len > 160UL * 1024UL * 1024UL) continue;
+        /* .rodata lives within the first 16 MB of libmonochrome.so's first PT_LOAD (avoid scanning 70MB of .text!) */
+        size_t len = map_len > (16UL * 1024UL * 1024UL) ? (16UL * 1024UL * 1024UL) : map_len;
+        unsigned char *p = (unsigned char *)start;
+        int orig_prot = PROT_READ | (perms[1] == 'w' ? PROT_WRITE : 0) | (perms[2] == 'x' ? PROT_EXEC : 0);
+        for (size_t i = 0; i + 6 <= len; i++) {
+            if (p[i] == 0 && p[i + 5] == 0) {
+                if (p[i + 1] == 'v' && p[i + 2] == 'p' && p[i + 3] == '0' && p[i + 4] == '_') {
+                    uintptr_t page = ((uintptr_t)(p + i + 4)) & ~(uintptr_t)4095;
+                    if ((orig_prot & PROT_WRITE) || mprotect((void *)page, 4096, orig_prot | PROT_WRITE) == 0) {
+                        p[i + 4] = '9';
+                        if (!(orig_prot & PROT_WRITE)) mprotect((void *)page, 4096, orig_prot);
+                        patched++;
+                    }
+                } else if (p[i + 1] == 'a' && p[i + 2] == 'v' && p[i + 3] == '0' && p[i + 4] == '_') {
+                    uintptr_t page = ((uintptr_t)(p + i + 4)) & ~(uintptr_t)4095;
+                    if ((orig_prot & PROT_WRITE) || mprotect((void *)page, 4096, orig_prot | PROT_WRITE) == 0) {
+                        p[i + 4] = '1';
+                        if (!(orig_prot & PROT_WRITE)) mprotect((void *)page, 4096, orig_prot);
+                        patched++;
+                    }
+                }
+            }
+            if (i + 12 <= len && p[i] == 0 && p[i + 11] == 0 && memcmp(p + i + 1, "video/web_", 10) == 0) {
+                uintptr_t page = ((uintptr_t)(p + i + 10)) & ~(uintptr_t)4095;
+                if ((orig_prot & PROT_WRITE) || mprotect((void *)page, 4096, orig_prot | PROT_WRITE) == 0) {
+                    p[i + 10] = 'm';
+                    if (!(orig_prot & PROT_WRITE)) mprotect((void *)page, 4096, orig_prot);
+                    patched++;
+                }
+            }
+        }
+    }
+    fclose(fp);
+    if (patched > 0) {
+        __android_log_print(ANDROID_LOG_INFO, "IcsMediaConfig", "VP9/AV1 enabled in memory (%d strings restored)", patched);
+    }
+}
+
 /* =========================================================================
  * 9. AAudio API 26 stubs (AAUDIO_ERROR_UNIMPLEMENTED = -897)
  * ========================================================================= */
 int AAudio_createStreamBuilder(void **b) { if (b) *b = NULL; return -897; }
 int AAudioStreamBuilder_delete(void *b) { (void)b; return 0; }
-int AAudioStreamBuilder_openStream(void *b, void **s) { (void)b; if (s) *s = NULL; __android_log_print(4, "IcsAAudio", "openStream -> -897"); return -897; }
+int AAudioStreamBuilder_openStream(void *b, void **s) { (void)b; if (s) *s = NULL; return -897; }
 void AAudioStreamBuilder_setChannelCount(void *b, int32_t c) { (void)b; (void)c; }
 void AAudioStreamBuilder_setDataCallback(void *b, void *cb, void *ud) { (void)b; (void)cb; (void)ud; }
 void AAudioStreamBuilder_setDeviceId(void *b, int32_t id) { (void)b; (void)id; }
@@ -1162,61 +1241,6 @@ int AImage_getCropRect(const void *img, void *rect) { (void)img; (void)rect; ret
 int AImage_getHardwareBuffer(const void *img, void **buf) { (void)img; if (buf) *buf = NULL; return AMEDIA_ERR; }
 int AImage_getWidth(const void *img, int32_t *w) { (void)img; if (w) *w = 0; return AMEDIA_ERR; }
 int AImage_getHeight(const void *img, int32_t *h) { (void)img; if (h) *h = 0; return AMEDIA_ERR; }
-
-#include <sys/mman.h>
-#include <stdio.h>
-#include <string.h>
-#include <unistd.h>
-
-/* When the user enables "VP9 / AV1 Video Codecs" in Settings, IcsMediaConfig creates
- * /data/data/com.androidics.chrome/files/ics_vp9_av1_on. Re-enable video/webm, vp09, av01 in memory. */
-__attribute__((constructor))
-static void mediandk_vp9_av1_toggle_init(void) {
-    if (access("/data/data/com.androidics.chrome/files/ics_vp9_av1_on", F_OK) != 0) return;
-    FILE *fp = fopen("/proc/self/maps", "r");
-    if (!fp) return;
-    char line[512];
-    int patched = 0;
-    while (fgets(line, sizeof(line), fp) && patched < 3) {
-        if (!strstr(line, "libmonochrome.so")) continue;
-        unsigned long start = 0, end = 0;
-        char perms[8];
-        if (sscanf(line, "%lx-%lx %7s", &start, &end, perms) != 3) continue;
-        if (perms[0] != 'r') continue;
-        if (end <= start || (end - start) > 160UL * 1024UL * 1024UL) continue;
-        unsigned char *p = (unsigned char *)start;
-        size_t len = (size_t)(end - start);
-        int orig_prot = PROT_READ | (perms[1] == 'w' ? PROT_WRITE : 0) | (perms[2] == 'x' ? PROT_EXEC : 0);
-        for (size_t i = 0; i + 6 <= len; i++) {
-            if (p[i] == 0 && p[i + 5] == 0) {
-                if (p[i + 1] == 'v' && p[i + 2] == 'p' && p[i + 3] == '0' && p[i + 4] == '_') {
-                    uintptr_t page = ((uintptr_t)(p + i + 4)) & ~(uintptr_t)4095;
-                    if ((orig_prot & PROT_WRITE) || mprotect((void *)page, 4096, orig_prot | PROT_WRITE) == 0) {
-                        p[i + 4] = '9';
-                        if (!(orig_prot & PROT_WRITE)) mprotect((void *)page, 4096, orig_prot);
-                        patched++;
-                    }
-                } else if (p[i + 1] == 'a' && p[i + 2] == 'v' && p[i + 3] == '0' && p[i + 4] == '_') {
-                    uintptr_t page = ((uintptr_t)(p + i + 4)) & ~(uintptr_t)4095;
-                    if ((orig_prot & PROT_WRITE) || mprotect((void *)page, 4096, orig_prot | PROT_WRITE) == 0) {
-                        p[i + 4] = '1';
-                        if (!(orig_prot & PROT_WRITE)) mprotect((void *)page, 4096, orig_prot);
-                        patched++;
-                    }
-                }
-            }
-            if (i + 12 <= len && p[i] == 0 && p[i + 11] == 0 && memcmp(p + i + 1, "video/web_", 10) == 0) {
-                uintptr_t page = ((uintptr_t)(p + i + 10)) & ~(uintptr_t)4095;
-                if ((orig_prot & PROT_WRITE) || mprotect((void *)page, 4096, orig_prot | PROT_WRITE) == 0) {
-                    p[i + 10] = 'm';
-                    if (!(orig_prot & PROT_WRITE)) mprotect((void *)page, 4096, orig_prot);
-                    patched++;
-                }
-            }
-        }
-    }
-    fclose(fp);
-}
 '''
 
 LIBOPENKKES_C = r'''
@@ -1310,6 +1334,20 @@ static int iid_eq(const SLInterfaceID a, const SLInterfaceID b) {
     return memcmp(a, b, sizeof(struct SLInterfaceID_)) == 0;
 }
 
+/* Map our static kSL_IID_* pointers (which Chrome may have cached before ensure_sles())
+ * to the real pointers exported by /system/lib/libOpenSLES.so! */
+static SLInterfaceID translate_iid(const SLInterfaceID iid) {
+    if (!iid) return iid;
+    if (iid_eq(iid, &kSL_IID_ENGINE)) return SL_IID_ENGINE;
+    if (iid_eq(iid, &kSL_IID_PLAY)) return SL_IID_PLAY;
+    if (iid_eq(iid, &kSL_IID_VOLUME)) return SL_IID_VOLUME;
+    if (iid_eq(iid, &kSL_IID_RECORD)) return SL_IID_RECORD;
+    if (iid_eq(iid, &kSL_IID_BUFFERQUEUE)) return SL_IID_BUFFERQUEUE;
+    if (iid_eq(iid, &kSL_IID_ANDROIDSIMPLEBUFFERQUEUE)) return SL_IID_ANDROIDSIMPLEBUFFERQUEUE;
+    if (iid_eq(iid, &kSL_IID_ANDROIDCONFIGURATION)) return SL_IID_ANDROIDCONFIGURATION;
+    return iid;
+}
+
 /* ---------- AndroidConfiguration Proxy (ignore API 25+ keys like androidPerformanceMode) ---------- */
 typedef struct {
     const struct SLAndroidConfigurationItf_ *vtable;
@@ -1377,7 +1415,7 @@ static void bq_trampoline(SLAndroidSimpleBufferQueueItf caller, void *pContext) 
 
 static SLresult bq_Enqueue(SLAndroidSimpleBufferQueueItf self, const void *pBuffer, SLuint32 size) {
     BQProxy *p = (BQProxy *)self;
-    if (!p || !p->real_bq) return SL_RESULT_PARAMETER_INVALID;
+    if (!p || !p->real_bq || !pBuffer || size < sizeof(float)) return SL_RESULT_PARAMETER_INVALID;
     size_t n_samples = size / sizeof(float);
     uint32_t idx = p->ring_idx++;
     uint32_t slot = idx & (KK_RING_SLOTS - 1);
@@ -1395,11 +1433,6 @@ static SLresult bq_Enqueue(SLAndroidSimpleBufferQueueItf self, const void *pBuff
         if (v >= 1.0f) dst[i] = 32767;
         else if (v <= -1.0f) dst[i] = -32768;
         else dst[i] = (int16_t)(v * 32767.0f);
-    }
-    if (idx == 0) {
-        __android_log_print(ANDROID_LOG_INFO, "OpenKKES",
-            "First PCM16 buffer enqueued (%zu samples -> %u bytes)",
-            n_samples, (unsigned)(n_samples * sizeof(int16_t)));
     }
     return (*p->real_bq)->Enqueue(p->real_bq, dst, (SLuint32)(n_samples * sizeof(int16_t)));
 }
@@ -1450,9 +1483,10 @@ static SLresult pobj_SetLoss(SLObjectItf s, SLint16 n, SLInterfaceID *i, SLboole
 static SLresult pobj_GetInterface(SLObjectItf s, const SLInterfaceID iid, void *pItf) {
     PlayerObjProxy *p = (PlayerObjProxy *)s;
     void *real_itf = NULL;
-    SLresult r = (*p->real_obj)->GetInterface(p->real_obj, iid, &real_itf);
+    SLInterfaceID real_iid = translate_iid(iid);
+    SLresult r = (*p->real_obj)->GetInterface(p->real_obj, real_iid, &real_itf);
     if (r != SL_RESULT_SUCCESS) return r;
-    if (iid_eq(iid, SL_IID_ANDROIDCONFIGURATION)) {
+    if (iid_eq(real_iid, SL_IID_ANDROIDCONFIGURATION)) {
         if (!p->cfg_init) {
             p->cfg.vtable = &kConfigVtable;
             p->cfg.real_cfg = (SLAndroidConfigurationItf)real_itf;
@@ -1461,7 +1495,7 @@ static SLresult pobj_GetInterface(SLObjectItf s, const SLInterfaceID iid, void *
         *(SLAndroidConfigurationItf *)pItf = (SLAndroidConfigurationItf)&p->cfg.vtable;
         return SL_RESULT_SUCCESS;
     }
-    if (p->is_float && (iid_eq(iid, SL_IID_ANDROIDSIMPLEBUFFERQUEUE) || iid_eq(iid, SL_IID_BUFFERQUEUE))) {
+    if (p->is_float && (iid_eq(real_iid, SL_IID_ANDROIDSIMPLEBUFFERQUEUE) || iid_eq(real_iid, SL_IID_BUFFERQUEUE))) {
         if (!p->bq_init) {
             memset(&p->bq, 0, sizeof(p->bq));
             p->bq.vtable = &kBQVtable;
@@ -1499,7 +1533,15 @@ typedef struct {
 
 static SLresult eng_CreateLED(SLEngineItf s, SLObjectItf *d, SLuint32 id, SLuint32 n, const SLInterfaceID *i, const SLboolean *r) { return (*((EngineItfProxy *)s)->real_eng)->CreateLEDDevice(((EngineItfProxy *)s)->real_eng, d, id, n, i, r); }
 static SLresult eng_CreateVibra(SLEngineItf s, SLObjectItf *d, SLuint32 id, SLuint32 n, const SLInterfaceID *i, const SLboolean *r) { return (*((EngineItfProxy *)s)->real_eng)->CreateVibraDevice(((EngineItfProxy *)s)->real_eng, d, id, n, i, r); }
-static SLresult eng_CreateRecorder(SLEngineItf s, SLObjectItf *d, SLDataSource *src, SLDataSink *snk, SLuint32 n, const SLInterfaceID *i, const SLboolean *r) { return (*((EngineItfProxy *)s)->real_eng)->CreateAudioRecorder(((EngineItfProxy *)s)->real_eng, d, src, snk, n, i, r); }
+static SLresult eng_CreateRecorder(SLEngineItf s, SLObjectItf *d, SLDataSource *src, SLDataSink *snk, SLuint32 n, const SLInterfaceID *i, const SLboolean *r) {
+    SLInterfaceID realIds[16];
+    const SLInterfaceID *useIds = i;
+    if (i && n > 0 && n <= 16) {
+        for (SLuint32 k = 0; k < n; k++) realIds[k] = translate_iid(i[k]);
+        useIds = realIds;
+    }
+    return (*((EngineItfProxy *)s)->real_eng)->CreateAudioRecorder(((EngineItfProxy *)s)->real_eng, d, src, snk, n, useIds, r);
+}
 static SLresult eng_CreateMidi(SLEngineItf s, SLObjectItf *d, SLDataSource *a, SLDataSource *b, SLDataSink *c, SLDataSink *v, SLDataSink *l, SLuint32 n, const SLInterfaceID *i, const SLboolean *r) { return (*((EngineItfProxy *)s)->real_eng)->CreateMidiPlayer(((EngineItfProxy *)s)->real_eng, d, a, b, c, v, l, n, i, r); }
 static SLresult eng_CreateListener(SLEngineItf s, SLObjectItf *d, SLuint32 n, const SLInterfaceID *i, const SLboolean *r) { return (*((EngineItfProxy *)s)->real_eng)->CreateListener(((EngineItfProxy *)s)->real_eng, d, n, i, r); }
 static SLresult eng_Create3D(SLEngineItf s, SLObjectItf *d, SLuint32 n, const SLInterfaceID *i, const SLboolean *r) { return (*((EngineItfProxy *)s)->real_eng)->Create3DGroup(((EngineItfProxy *)s)->real_eng, d, n, i, r); }
@@ -1517,6 +1559,12 @@ static SLresult eng_CreateAudioPlayer(SLEngineItf self, SLObjectItf *pPlayer,
                                       SLuint32 numInterfaces, const SLInterfaceID *pInterfaceIds,
                                       const SLboolean *pInterfaceRequired) {
     EngineItfProxy *e = (EngineItfProxy *)self;
+    SLInterfaceID realIds[16];
+    const SLInterfaceID *useIds = pInterfaceIds;
+    if (pInterfaceIds && numInterfaces > 0 && numInterfaces <= 16) {
+        for (SLuint32 i = 0; i < numInterfaces; i++) realIds[i] = translate_iid(pInterfaceIds[i]);
+        useIds = realIds;
+    }
     if (pAudioSrc && pAudioSrc->pFormat && *(const SLuint32 *)pAudioSrc->pFormat == SL_ANDROID_DATAFORMAT_PCM_EX) {
         const SLAndroidDataFormat_PCM_EX *ex = (const SLAndroidDataFormat_PCM_EX *)pAudioSrc->pFormat;
         SLDataFormat_PCM pcm16;
@@ -1535,39 +1583,42 @@ static SLresult eng_CreateAudioPlayer(SLEngineItf self, SLObjectItf *pPlayer,
 
         SLObjectItf real_player = NULL;
         SLresult r = (*e->real_eng)->CreateAudioPlayer(e->real_eng, &real_player, &src16, pAudioSnk,
-                                                       numInterfaces, pInterfaceIds, pInterfaceRequired);
-        if (r != SL_RESULT_SUCCESS && numInterfaces > 0 && numInterfaces <= 8 && pInterfaceRequired) {
-            SLboolean optReq[8];
+                                                       numInterfaces, useIds, pInterfaceRequired);
+        if (r != SL_RESULT_SUCCESS && numInterfaces > 0 && numInterfaces <= 16 && pInterfaceRequired) {
+            SLboolean optReq[16];
             for (SLuint32 i = 0; i < numInterfaces; i++) optReq[i] = 0;
             r = (*e->real_eng)->CreateAudioPlayer(e->real_eng, &real_player, &src16, pAudioSnk,
-                                                  numInterfaces, pInterfaceIds, optReq);
+                                                  numInterfaces, useIds, optReq);
         }
-        __android_log_print(4, "IcsOpenSL", "CreateAudioPlayer(PCM_EX ch=%u rate=%u nif=%u) -> %u",
-                            (unsigned)pcm16.numChannels, (unsigned)pcm16.samplesPerSec,
-                            (unsigned)numInterfaces, (unsigned)r);
-        if (r != SL_RESULT_SUCCESS) return r;
+        if (r != SL_RESULT_SUCCESS) {
+            __android_log_print(ANDROID_LOG_ERROR, "OpenKKES",
+                "CreateAudioPlayer(PCM_EX ch=%u rate=%u nif=%u) failed: r=%u",
+                (unsigned)pcm16.numChannels, (unsigned)pcm16.samplesPerSec,
+                (unsigned)numInterfaces, (unsigned)r);
+            return r;
+        }
         PlayerObjProxy *pp = (PlayerObjProxy *)calloc(1, sizeof(PlayerObjProxy));
         if (!pp) { (*real_player)->Destroy(real_player); return SL_RESULT_MEMORY_FAILURE; }
         pp->vtable = &kPlayerObjVtable;
         pp->real_obj = real_player;
         pp->is_float = (ex->representation == SL_ANDROID_PCM_REPRESENTATION_FLOAT || ex->bitsPerSample == 32);
-        __android_log_print(ANDROID_LOG_INFO, "OpenKKES",
-            "Created KitKat PCM16 OpenSLES player (ch=%u, mHz=%u, float_conv=%d)",
-            (unsigned)ex->numChannels, (unsigned)ex->sampleRate, pp->is_float);
         *pPlayer = (SLObjectItf)&pp->vtable;
         return SL_RESULT_SUCCESS;
     }
     SLObjectItf real_player = NULL;
     SLresult r = (*e->real_eng)->CreateAudioPlayer(e->real_eng, &real_player, pAudioSrc, pAudioSnk,
-                                                   numInterfaces, pInterfaceIds, pInterfaceRequired);
-    if (r != SL_RESULT_SUCCESS && numInterfaces > 0 && numInterfaces <= 8 && pInterfaceRequired) {
-        SLboolean optReq[8];
+                                                   numInterfaces, useIds, pInterfaceRequired);
+    if (r != SL_RESULT_SUCCESS && numInterfaces > 0 && numInterfaces <= 16 && pInterfaceRequired) {
+        SLboolean optReq[16];
         for (SLuint32 i = 0; i < numInterfaces; i++) optReq[i] = 0;
         r = (*e->real_eng)->CreateAudioPlayer(e->real_eng, &real_player, pAudioSrc, pAudioSnk,
-                                              numInterfaces, pInterfaceIds, optReq);
+                                              numInterfaces, useIds, optReq);
     }
-    __android_log_print(4, "IcsOpenSL", "CreateAudioPlayer(PCM nif=%u) -> %u", (unsigned)numInterfaces, (unsigned)r);
-    if (r != SL_RESULT_SUCCESS) return r;
+    if (r != SL_RESULT_SUCCESS) {
+        __android_log_print(ANDROID_LOG_ERROR, "OpenKKES",
+            "CreateAudioPlayer(PCM nif=%u) failed: r=%u", (unsigned)numInterfaces, (unsigned)r);
+        return r;
+    }
     PlayerObjProxy *pp = (PlayerObjProxy *)calloc(1, sizeof(PlayerObjProxy));
     if (!pp) { (*real_player)->Destroy(real_player); return SL_RESULT_MEMORY_FAILURE; }
     pp->vtable = &kPlayerObjVtable;
@@ -1604,9 +1655,10 @@ static SLresult eobj_SetLoss(SLObjectItf s, SLint16 n, SLInterfaceID *i, SLboole
 static SLresult eobj_GetInterface(SLObjectItf s, const SLInterfaceID iid, void *pItf) {
     EngineObjProxy *p = (EngineObjProxy *)s;
     void *real_itf = NULL;
-    SLresult r = (*p->real_obj)->GetInterface(p->real_obj, iid, &real_itf);
+    SLInterfaceID real_iid = translate_iid(iid);
+    SLresult r = (*p->real_obj)->GetInterface(p->real_obj, real_iid, &real_itf);
     if (r != SL_RESULT_SUCCESS) return r;
-    if (iid_eq(iid, SL_IID_ENGINE)) {
+    if (iid_eq(real_iid, SL_IID_ENGINE)) {
         p->eng_proxy.vtable = &kEngineItfVtable;
         p->eng_proxy.real_eng = (SLEngineItf)real_itf;
         p->eng_init = 1;
@@ -1634,11 +1686,23 @@ SLresult slCreateEngine(SLObjectItf *pEngine, SLuint32 numOptions, const SLEngin
                         SLuint32 numInterfaces, const SLInterfaceID *pInterfaceIds,
                         const SLboolean *pInterfaceRequired) {
     ensure_sles();
-    if (!g_real_slCreateEngine) return SL_RESULT_INTERNAL_ERROR;
+    if (!g_real_slCreateEngine) {
+        __android_log_print(ANDROID_LOG_ERROR, "OpenKKES", "slCreateEngine: real libOpenSLES.so unavailable");
+        return SL_RESULT_INTERNAL_ERROR;
+    }
+    SLInterfaceID realIds[16];
+    const SLInterfaceID *useIds = pInterfaceIds;
+    if (pInterfaceIds && numInterfaces > 0 && numInterfaces <= 16) {
+        for (SLuint32 k = 0; k < numInterfaces; k++) realIds[k] = translate_iid(pInterfaceIds[k]);
+        useIds = realIds;
+    }
     SLObjectItf real_eng = NULL;
     SLresult r = g_real_slCreateEngine(&real_eng, numOptions, pEngineOptions,
-                                       numInterfaces, pInterfaceIds, pInterfaceRequired);
-    if (r != SL_RESULT_SUCCESS) return r;
+                                       numInterfaces, useIds, pInterfaceRequired);
+    if (r != SL_RESULT_SUCCESS) {
+        __android_log_print(ANDROID_LOG_ERROR, "OpenKKES", "real slCreateEngine failed: r=%u", (unsigned)r);
+        return r;
+    }
     EngineObjProxy *ep = (EngineObjProxy *)calloc(1, sizeof(EngineObjProxy));
     if (!ep) { (*real_eng)->Destroy(real_eng); return SL_RESULT_MEMORY_FAILURE; }
     ep->vtable = &kEngineObjVtable;
@@ -1691,6 +1755,7 @@ typedef EGLint (*fn_eglGetError)(void);
 
 static pthread_mutex_t g_egl_lock = PTHREAD_MUTEX_INITIALIZER;
 static void *g_real_egl = NULL;
+static void *g_real_gles2 = NULL;
 static fn_eglCreateContext g_real_CreateContext = NULL;
 static fn_eglCreateWindowSurface g_real_CreateWindowSurface = NULL;
 static fn_eglMakeCurrent g_real_MakeCurrent = NULL;
@@ -1703,7 +1768,6 @@ static fn_eglCreatePbufferSurface g_real_CreatePbufferSurface = NULL;
 static fn_eglGetConfigAttrib g_real_GetConfigAttrib = NULL;
 static fn_eglGetError g_real_GetError = NULL;
 static int g_sdk_int = 0;
-static int g_log_count = 0;
 static char *g_filtered_exts = NULL;
 
 #define MAX_PBUF_CACHE 16
@@ -1723,6 +1787,7 @@ static void ensure_real_egl(void) {
         if (__system_property_get("ro.build.version.sdk", buf) > 0) {
             g_sdk_int = atoi(buf);
         }
+        g_real_gles2 = dlopen("/system/lib/libGLESv2.so", RTLD_LAZY);
         g_real_egl = dlopen("/system/lib/libEGL.so", RTLD_LAZY);
         if (g_real_egl) {
             g_real_CreateContext = (fn_eglCreateContext)dlsym(g_real_egl, "eglCreateContext");
@@ -1797,19 +1862,13 @@ EGLContext eglCreateContext(EGLDisplay dpy, EGLConfig config, EGLContext share_c
         }
     }
     if (g_sdk_int > 0 && g_sdk_int < 18 && req_ver >= 3) {
-        if (g_log_count < 8) {
-            g_log_count++;
-            __android_log_print(ANDROID_LOG_INFO, "IcsEGL",
-                "Rejecting GLES%d context on API %d -> forcing GLES2 fallback", req_ver, g_sdk_int);
-        }
         return EGL_NO_CONTEXT;
     }
     EGLContext ctx = g_real_CreateContext(dpy, config, share_context, attrib_list);
-    if (g_log_count < 8 || !ctx) {
-        g_log_count++;
-        __android_log_print(ANDROID_LOG_INFO, "IcsEGL",
-            "eglCreateContext(api=%d, ver=%d, cfg=%p, share=%p) -> %p",
-            g_sdk_int, req_ver, config, share_context, ctx);
+    if (!ctx) {
+        __android_log_print(ANDROID_LOG_ERROR, "IcsEGL",
+            "eglCreateContext(api=%d, ver=%d, cfg=%p, share=%p) failed (err=0x%x)",
+            g_sdk_int, req_ver, config, share_context, g_real_GetError ? g_real_GetError() : 0);
     }
     return ctx;
 }
@@ -1818,8 +1877,7 @@ EGLSurface eglCreateWindowSurface(EGLDisplay d, EGLConfig c, void *w, const EGLi
     ensure_real_egl();
     if (!g_real_CreateWindowSurface) return NULL;
     EGLSurface s = g_real_CreateWindowSurface(d, c, w, al);
-    if (!s || g_log_count < 8) {
-        g_log_count++;
+    if (!s) {
         EGLint cid = -1, r = -1, g = -1, b = -1, a = -1;
         if (g_real_GetConfigAttrib && c) {
             g_real_GetConfigAttrib(d, c, EGL_CONFIG_ID, &cid);
@@ -1828,9 +1886,9 @@ EGLSurface eglCreateWindowSurface(EGLDisplay d, EGLConfig c, void *w, const EGLi
             g_real_GetConfigAttrib(d, c, 0x3022 /*BLUE*/, &b);
             g_real_GetConfigAttrib(d, c, 0x3021 /*ALPHA*/, &a);
         }
-        __android_log_print(s ? ANDROID_LOG_INFO : ANDROID_LOG_ERROR, "IcsEGL",
-            "eglCreateWindowSurface(cfg=%p id=%d rgba=%d%d%d%d win=%p) -> %p (err=0x%x)",
-            c, cid, r, g, b, a, w, s, s ? 0x3000 : (g_real_GetError ? g_real_GetError() : 0));
+        __android_log_print(ANDROID_LOG_ERROR, "IcsEGL",
+            "eglCreateWindowSurface(cfg=%p id=%d rgba=%d%d%d%d win=%p) failed (err=0x%x)",
+            c, cid, r, g, b, a, w, g_real_GetError ? g_real_GetError() : 0);
     }
     return s;
 }
@@ -1847,18 +1905,32 @@ EGLBoolean eglMakeCurrent(EGLDisplay dpy, EGLSurface draw, EGLSurface read, EGLC
         }
     }
     EGLBoolean ok = g_real_MakeCurrent(dpy, draw, read, ctx);
-    if (!ok || g_log_count < 8) {
-        g_log_count++;
+    if (!ok) {
         EGLint dcfg = -1, rcfg = -1, ccfg = -1;
-        if (!ok && g_real_QuerySurface && draw) g_real_QuerySurface(dpy, draw, EGL_CONFIG_ID, &dcfg);
-        if (!ok && g_real_QuerySurface && read) g_real_QuerySurface(dpy, read, EGL_CONFIG_ID, &rcfg);
-        if (!ok && g_real_QueryContext && ctx) g_real_QueryContext(dpy, ctx, EGL_CONFIG_ID, &ccfg);
-        __android_log_print(ok ? ANDROID_LOG_INFO : ANDROID_LOG_ERROR, "IcsEGL",
-            "eglMakeCurrent(dpy=%p, draw=%p(cfg=%d), read=%p(cfg=%d), ctx=%p(cfg=%d)) -> %u (err=0x%x)",
-            dpy, draw, dcfg, read, rcfg, ctx, ccfg, ok,
-            ok ? 0x3000 : (g_real_GetError ? g_real_GetError() : 0));
+        if (g_real_QuerySurface && draw) g_real_QuerySurface(dpy, draw, EGL_CONFIG_ID, &dcfg);
+        if (g_real_QuerySurface && read) g_real_QuerySurface(dpy, read, EGL_CONFIG_ID, &rcfg);
+        if (g_real_QueryContext && ctx) g_real_QueryContext(dpy, ctx, EGL_CONFIG_ID, &ccfg);
+        __android_log_print(ANDROID_LOG_ERROR, "IcsEGL",
+            "eglMakeCurrent(dpy=%p, draw=%p(cfg=%d), read=%p(cfg=%d), ctx=%p(cfg=%d)) failed (err=0x%x)",
+            dpy, draw, dcfg, read, rcfg, ctx, ccfg, g_real_GetError ? g_real_GetError() : 0);
     }
     return ok;
+}
+
+static void strip_ext_token(char *buf, const char *tok) {
+    size_t tlen = strlen(tok);
+    char *p = buf;
+    while ((p = strstr(p, tok)) != NULL) {
+        int start_ok = (p == buf || p[-1] == ' ');
+        int end_ok = (p[tlen] == '\0' || p[tlen] == ' ');
+        if (start_ok && end_ok) {
+            char *after = p + tlen;
+            if (*after == ' ') after++;
+            memmove(p, after, strlen(after) + 1);
+        } else {
+            p += tlen;
+        }
+    }
 }
 
 const char *eglQueryString(EGLDisplay dpy, EGLint name) {
@@ -1866,26 +1938,30 @@ const char *eglQueryString(EGLDisplay dpy, EGLint name) {
     if (!g_real_QueryString) return NULL;
     const char *res = g_real_QueryString(dpy, name);
     if (res && name == EGL_EXTENSIONS && g_sdk_int > 0 && g_sdk_int < 18) {
-        const char *needle = "EGL_KHR_surfaceless_context";
-        const char *hit = strstr(res, needle);
-        if (hit) {
-            pthread_mutex_lock(&g_egl_lock);
-            if (!g_filtered_exts) {
-                size_t len = strlen(res);
-                char *copy = (char *)malloc(len + 1);
-                if (copy) {
-                    size_t prefix = (size_t)(hit - res);
-                    memcpy(copy, res, prefix);
-                    const char *after = hit + strlen(needle);
-                    if (*after == ' ') after++;
-                    strcpy(copy + prefix, after);
-                    g_filtered_exts = copy;
+        pthread_mutex_lock(&g_egl_lock);
+        if (!g_filtered_exts) {
+            size_t len = strlen(res);
+            char *copy = (char *)malloc(len + 1);
+            if (copy) {
+                memcpy(copy, res, len + 1);
+                strip_ext_token(copy, "EGL_KHR_surfaceless_context");
+                /* Guard Android 4.0-4.2 drivers (e.g. ICS x86 emulator) that advertise
+                 * EGL_KHR_fence_sync without exporting eglCreateSyncKHR -> SIGSEGV at 0x0 (edx=0x30f9)! */
+                int sync_ok = g_real_GetProcAddress &&
+                    g_real_GetProcAddress("eglCreateSyncKHR") != NULL &&
+                    g_real_GetProcAddress("eglDestroySyncKHR") != NULL &&
+                    g_real_GetProcAddress("eglClientWaitSyncKHR") != NULL;
+                if (!sync_ok) {
+                    strip_ext_token(copy, "EGL_KHR_fence_sync");
+                    strip_ext_token(copy, "EGL_KHR_wait_sync");
+                    strip_ext_token(copy, "EGL_ANDROID_native_fence_sync");
                 }
+                g_filtered_exts = copy;
             }
-            const char *out = g_filtered_exts ? g_filtered_exts : res;
-            pthread_mutex_unlock(&g_egl_lock);
-            return out;
         }
+        const char *out = g_filtered_exts ? g_filtered_exts : res;
+        pthread_mutex_unlock(&g_egl_lock);
+        return out;
     }
     return res;
 }
@@ -1906,7 +1982,8 @@ void *eglGetProcAddress(const char *procname) {
         if (strcmp(procname, "eglQueryString") == 0) return (void *)eglQueryString;
         if (strcmp(procname, "eglChooseConfig") == 0) return (void *)eglChooseConfig;
         if (g_sdk_int > 0 && g_sdk_int < 18 && procname[0] == 'g' && procname[1] == 'l') {
-            void *sym = dlsym(RTLD_DEFAULT, procname);
+            void *sym = g_real_gles2 ? dlsym(g_real_gles2, procname) : NULL;
+            if (!sym) sym = dlsym(RTLD_DEFAULT, procname);
             if (sym) return sym;
             if (!ends_with(procname, "OES") && !ends_with(procname, "EXT") &&
                 !ends_with(procname, "KHR") && !ends_with(procname, "NV") &&
