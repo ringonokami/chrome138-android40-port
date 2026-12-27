@@ -97,6 +97,7 @@ static pthread_once_t g_cond_fns_once = PTHREAD_ONCE_INIT;
 #define MONO_TABLE_MASK (MONO_TABLE_SIZE - 1)
 static pthread_mutex_t g_mono_lock = PTHREAD_MUTEX_INITIALIZER;
 static void *g_mono_conds[MONO_TABLE_SIZE];
+static size_t g_mono_count = 0;
 static const long ATTR_MONOTONIC_FLAG = 0x10000;
 
 static void init_real_cond_fns(void) {
@@ -128,7 +129,11 @@ static void mono_cond_add(void *c) {
         size_t idx = (h + i) & MONO_TABLE_MASK;
         if (g_mono_conds[idx] == c) break;
         if (g_mono_conds[idx] == NULL) {
-            g_mono_conds[idx] = c;
+            /* Always preserve at least 1 NULL slot so open-addressing probes always terminate */
+            if (g_mono_count < MONO_TABLE_SIZE - 1) {
+                g_mono_conds[idx] = c;
+                g_mono_count++;
+            }
             break;
         }
     }
@@ -146,7 +151,7 @@ static void mono_cond_del(void *c) {
         if (g_mono_conds[idx] == c) {
             size_t hole = idx;
             size_t cur = (hole + 1) & MONO_TABLE_MASK;
-            while (g_mono_conds[cur] != NULL) {
+            while (cur != idx && g_mono_conds[cur] != NULL) {
                 size_t want = ptr_hash(g_mono_conds[cur]);
                 /* Shift cur back into hole if hole lies cyclically in [want, cur) */
                 size_t d_hole = (hole - want) & MONO_TABLE_MASK;
@@ -158,6 +163,7 @@ static void mono_cond_del(void *c) {
                 cur = (cur + 1) & MONO_TABLE_MASK;
             }
             g_mono_conds[hole] = NULL;
+            if (g_mono_count > 0) g_mono_count--;
             break;
         }
     }
@@ -284,14 +290,20 @@ typedef int (*real_sigaction_fn)(int, const struct sigaction *, struct sigaction
 static real_sigaction_fn g_real_sigaction = NULL;
 static volatile int g_sse_guard_active = 0;
 
-int sigaction(int signum, const struct sigaction *act, struct sigaction *oldact) {
-    if (!g_real_sigaction) {
-        g_real_sigaction = (real_sigaction_fn)dlsym(RTLD_NEXT, "sigaction");
-        if (!g_real_sigaction) {
-            void *h = dlopen("libc.so", RTLD_NOW);
-            if (h) g_real_sigaction = (real_sigaction_fn)dlsym(h, "sigaction");
-        }
+typedef int (*real_pthread_create_fn)(pthread_t *, const pthread_attr_t *, void *(*)(void *), void *);
+static real_pthread_create_fn g_real_pthread_create = NULL;
+static pthread_once_t g_x86_libc_once = PTHREAD_ONCE_INIT;
+static void init_x86_libc_fns(void) {
+    g_real_sigaction = (real_sigaction_fn)dlsym(RTLD_NEXT, "sigaction");
+    void *h = dlopen("libc.so", RTLD_NOW);
+    if (h) {
+        if (!g_real_sigaction) g_real_sigaction = (real_sigaction_fn)dlsym(h, "sigaction");
+        g_real_pthread_create = (real_pthread_create_fn)dlsym(h, "pthread_create");
     }
+}
+
+int sigaction(int signum, const struct sigaction *act, struct sigaction *oldact) {
+    pthread_once(&g_x86_libc_once, init_x86_libc_fns);
     if (!g_real_sigaction) return -1;
     if (g_sse_guard_active && signum == SIGSEGV && act != NULL &&
         !((act->sa_flags & SA_SIGINFO) && act->sa_sigaction == ics_x86_sse_align_handler)) {
@@ -305,8 +317,6 @@ int sigaction(int signum, const struct sigaction *act, struct sigaction *oldact)
     }
     return g_real_sigaction(signum, act, oldact);
 }
-typedef int (*real_pthread_create_fn)(pthread_t *, const pthread_attr_t *, void *(*)(void *), void *);
-static real_pthread_create_fn g_real_pthread_create = NULL;
 
 struct ics_thr_arg {
     void *(*fn)(void *);
@@ -322,10 +332,7 @@ static void *ics_x86_thread_trampoline(void *p) {
 
 int pthread_create(pthread_t *thread, const pthread_attr_t *attr,
                    void *(*start_routine)(void *), void *arg) {
-    if (!g_real_pthread_create) {
-        void *h = dlopen("libc.so", RTLD_NOW);
-        if (h) g_real_pthread_create = (real_pthread_create_fn)dlsym(h, "pthread_create");
-    }
+    pthread_once(&g_x86_libc_once, init_x86_libc_fns);
     if (!g_real_pthread_create) return -1;
     struct ics_thr_arg *ta = (struct ics_thr_arg *)malloc(sizeof(*ta));
     if (!ta) return g_real_pthread_create(thread, attr, start_routine, arg);
@@ -1311,8 +1318,9 @@ static void ensure_sles(void) {
     if (g_real_slCreateEngine != NULL) return;
     pthread_mutex_lock(&g_sles_lock);
     if (g_real_slCreateEngine == NULL) {
-        void *h = dlopen("/system/lib/libOpenSLES.so", RTLD_NOW);
-        if (!h) h = dlopen("libOpenSLES.so", RTLD_NOW);
+        /* Use soname first so Android 7.0+ (API 24+) linker namespaces allow loading public NDK libOpenSLES.so! */
+        void *h = dlopen("libOpenSLES.so", RTLD_NOW);
+        if (!h) h = dlopen("/system/lib/libOpenSLES.so", RTLD_NOW);
         if (h) {
             g_sles_handle = h;
             copy_iid("SL_IID_ENGINE", &SL_IID_ENGINE);
@@ -1787,8 +1795,11 @@ static void ensure_real_egl(void) {
         if (__system_property_get("ro.build.version.sdk", buf) > 0) {
             g_sdk_int = atoi(buf);
         }
-        g_real_gles2 = dlopen("/system/lib/libGLESv2.so", RTLD_LAZY);
-        g_real_egl = dlopen("/system/lib/libEGL.so", RTLD_LAZY);
+        /* Use soname first so Android 7.0+ (API 24+) linker namespaces allow loading public NDK libEGL/libGLESv2! */
+        g_real_gles2 = dlopen("libGLESv2.so", RTLD_LAZY);
+        if (!g_real_gles2) g_real_gles2 = dlopen("/system/lib/libGLESv2.so", RTLD_LAZY);
+        g_real_egl = dlopen("libEGL.so", RTLD_LAZY);
+        if (!g_real_egl) g_real_egl = dlopen("/system/lib/libEGL.so", RTLD_LAZY);
         if (g_real_egl) {
             g_real_CreateContext = (fn_eglCreateContext)dlsym(g_real_egl, "eglCreateContext");
             g_real_CreateWindowSurface = (fn_eglCreateWindowSurface)dlsym(g_real_egl, "eglCreateWindowSurface");

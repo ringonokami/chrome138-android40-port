@@ -504,6 +504,48 @@ ICS_SVC_MARKERS = (
     "Lj$/media/MediaRouter;",
 )
 
+def patch_manifest_disable_external_service(manifest_path: str):
+    """Flip android:externalService(0x0101050e)=true -> false in binary AXML.
+    On Android 7.0+ (API 24+), ActivityManagerService rejects binding any service that has
+    isolatedProcess=false AND externalService=true (Catch-22 SecurityException!)."""
+    if not os.path.exists(manifest_path):
+        return
+    b = bytearray(open(manifest_path, "rb").read())
+    if len(b) < 8 or struct.unpack_from("<H", b, 0)[0] != 0x0003:
+        return
+    pos = struct.unpack_from("<H", b, 2)[0]
+    ext_idx = -1
+    flipped = 0
+    while pos + 8 <= len(b):
+        ctype, hdr_sz, csize = struct.unpack_from("<HHI", b, pos)
+        if csize < 8 or pos + csize > len(b):
+            break
+        if ctype == 0x0180:  # RES_XML_RESOURCE_MAP_TYPE
+            cnt = (csize - hdr_sz) // 4
+            for i in range(cnt):
+                rid = struct.unpack_from("<I", b, pos + hdr_sz + i * 4)[0]
+                if rid == 0x0101050E:  # android:externalService
+                    ext_idx = i
+                    break
+        elif ctype == 0x0102 and ext_idx >= 0:  # RES_XML_START_ELEMENT_TYPE
+            # Header (16 bytes: type, hdr_sz, size, line, comment) + ext (ns, name, attrStart, attrSize, attrCount, ...)
+            attr_start, attr_size, attr_cnt = struct.unpack_from("<HHH", b, pos + hdr_sz + 8)
+            base = pos + hdr_sz + attr_start
+            for i in range(attr_cnt):
+                ao = base + i * attr_size
+                if ao + 20 > pos + csize:
+                    break
+                name_idx = struct.unpack_from("<I", b, ao + 4)[0]
+                vtype = b[ao + 15]
+                vdata = struct.unpack_from("<I", b, ao + 16)[0]
+                if name_idx == ext_idx and vtype == 0x12 and vdata != 0:
+                    struct.pack_into("<I", b, ao + 16, 0)
+                    flipped += 1
+        pos += csize
+    if flipped:
+        open(manifest_path, "wb").write(b)
+        print(f"  Patched {flipped} android:externalService=true -> false in {os.path.basename(manifest_path)} (Android 7.0+ fix)!")
+
 def patch_resources_pak_version(data: bytes) -> bytes:
     if len(data) < 12 or struct.unpack_from("<I", data, 0)[0] != 5:
         return data
@@ -1107,6 +1149,286 @@ def main():
             if h4_new != h4_txt:
                 open(h4_smali, "w", encoding="utf-8").write(h4_new)
                 print("  Patched H4.smali (short-circuit failed GMS GoogleAuthUtil -> EMPTY_LIST, zero 5x retry spam)!")
+
+    # =========================================================================
+    # Android 7.0+ (API 24-25+), Download, Clipboard, Accessibility & API 16-26 fixes
+    # =========================================================================
+    # 1) zY.smali (BindService): strip Context.BIND_EXTERNAL_SERVICE (0x80000000) and disable
+    #    bindIsolatedService (c() -> false) because SandboxedProcessService* use isolatedProcess="false".
+    #    Fixes immediate SecurityException crash on Android 7.0+ (API 24+)!
+    zy_smali = os.path.join(SMALI_ROOT, "smali", "zY.smali")
+    if os.path.exists(zy_smali):
+        zy_txt = open(zy_smali, "r", encoding="utf-8").read()
+        zy_new = zy_txt
+        if "0x7fffffff" not in zy_new:
+            zy_new = zy_new.replace(
+                "    invoke-virtual {p0, p1, p2, p3}, Landroid/content/Context;->bindService(Landroid/content/Intent;Landroid/content/ServiceConnection;I)Z",
+                "    const v0, 0x7fffffff\n\n    and-int/2addr p3, v0\n\n    invoke-virtual {p0, p1, p2, p3}, Landroid/content/Context;->bindService(Landroid/content/Intent;Landroid/content/ServiceConnection;I)Z",
+                1,
+            )
+            zy_new = zy_new.replace(
+                "    invoke-virtual {v2, v3, v4, v1}, Landroid/content/Context;->bindService(Landroid/content/Intent;Landroid/content/ServiceConnection;I)Z",
+                "    const v0, 0x7fffffff\n\n    and-int/2addr v1, v0\n\n    invoke-virtual {v2, v3, v4, v1}, Landroid/content/Context;->bindService(Landroid/content/Intent;Landroid/content/ServiceConnection;I)Z",
+                1,
+            )
+        zy_new = re.sub(
+            r'(\.method public static c\(\)Z\s+\.locals 2\s+)[\s\S]*?(\.end method)',
+            r'\1    const/4 v0, 0x0\n\n    return v0\n\2',
+            zy_new,
+            count=1,
+        )
+        if zy_new != zy_txt:
+            open(zy_smali, "w", encoding="utf-8").write(zy_new)
+            print("  Patched zY.smali (strip BIND_EXTERNAL_SERVICE & bindIsolatedService -> fixes Android 7.0+ crash)!")
+
+    # 2) AppCompatSpinner.smali: replace unguarded API 23 android.widget.ThemedSpinnerAdapter with
+    #    AndroidIcsCompat.applySpinnerAdapterTheme() -> fixes DownloadLocationCustomView crash on Download!
+    acs_smali = os.path.join(SMALI_ROOT, "smali", "androidx", "appcompat", "widget", "AppCompatSpinner.smali")
+    if os.path.exists(acs_smali):
+        acs_txt = open(acs_smali, "r", encoding="utf-8").read()
+        if "Landroid/widget/ThemedSpinnerAdapter;" in acs_txt:
+            acs_new = re.sub(
+                r'    :cond_2\s+if-eqz v1, :cond_3[\s\S]*?invoke-interface \{p1, v1\}, Landroid/widget/ThemedSpinnerAdapter;->setDropDownViewTheme\(Landroid/content/res/Resources\$Theme;\)V[\s\S]*?(    :cond_3)',
+                '    :cond_2\n    if-eqz v1, :cond_3\n\n    invoke-static {p1, v1}, Lj$/AndroidIcsCompat;->applySpinnerAdapterTheme(Landroid/widget/SpinnerAdapter;Landroid/content/res/Resources$Theme;)V\n\n\\1',
+                acs_txt,
+                count=1,
+            )
+            if acs_new != acs_txt:
+                open(acs_smali, "w", encoding="utf-8").write(acs_new)
+                print("  Patched AppCompatSpinner.smali (replaced API 23 ThemedSpinnerAdapter -> fixes Download crash)!")
+
+    # 3) ez4.2.smali (kotlin PlatformThreadLocalRandom): avoid API 21 java.util.concurrent.ThreadLocalRandom
+    ez4_smali = os.path.join(SMALI_ROOT, "smali", "ez4.2.smali")
+    if os.path.exists(ez4_smali):
+        ez4_txt = open(ez4_smali, "r", encoding="utf-8").read()
+        if "ThreadLocalRandom" in ez4_txt:
+            ez4_new = ez4_txt.replace(
+                "invoke-static {}, Ljava/util/concurrent/ThreadLocalRandom;->current()Ljava/util/concurrent/ThreadLocalRandom;",
+                "invoke-static {}, Lj$/AndroidIcsCompat;->currentRandom()Ljava/util/Random;",
+            )
+            if ez4_new != ez4_txt:
+                open(ez4_smali, "w", encoding="utf-8").write(ez4_new)
+                print("  Patched ez4.2.smali (ThreadLocalRandom -> AndroidIcsCompat.currentRandom)!")
+
+    # 4) I94.smali (PageViewObserver): guard API 21 UsageStatsManager with SDK_INT >= 21
+    i94_smali = os.path.join(SMALI_ROOT, "smali_classes5", "I94.smali")
+    if os.path.exists(i94_smali):
+        i94_txt = open(i94_smali, "r", encoding="utf-8").read()
+        if ":cond_ics_api21" not in i94_txt and "UsageStatsManager" in i94_txt:
+            i94_new = i94_txt.replace(
+                ".method public final onResult(Ljava/lang/Object;)V\n    .locals 7",
+                ".method public final onResult(Ljava/lang/Object;)V\n    .locals 7\n\n"
+                "    sget v0, Landroid/os/Build$VERSION;->SDK_INT:I\n\n"
+                "    const/16 v1, 0x15\n\n"
+                "    if-ge v0, v1, :cond_ics_api21\n\n"
+                "    return-void\n\n"
+                "    :cond_ics_api21",
+                1,
+            )
+            if i94_new != i94_txt:
+                open(i94_smali, "w", encoding="utf-8").write(i94_new)
+                print("  Patched I94.smali (guarded API 21 UsageStatsManager)!")
+
+    # 5) Constructor rewrites for API 16/19/24 constructors (JSONArray(Object), ExifInterface(FD), RemoteViews(RV,RV))
+    bn2_smali = os.path.join(SMALI_ROOT, "smali_classes6", "Bn2.1.smali")
+    if os.path.exists(bn2_smali):
+        t = open(bn2_smali, "r", encoding="utf-8").read()
+        nt = re.sub(
+            r'    new-instance (p\d+|v\d+), Lorg/json/JSONArray;\s+(?:\.line \d+\s+)*invoke-direct \{\1, (p\d+|v\d+)\}, Lorg/json/JSONArray;-><init>\(Ljava/lang/Object;\)V',
+            r'    invoke-static {\2}, Lj$/AndroidIcsCompat;->newJSONArray(Ljava/lang/Object;)Lorg/json/JSONArray;\n\n    move-result-object \1',
+            t,
+        )
+        if nt != t:
+            open(bn2_smali, "w", encoding="utf-8").write(nt)
+            print("  Patched Bn2.1.smali (API 19 JSONArray(Object))!")
+
+    e00_smali = os.path.join(SMALI_ROOT, "smali_classes5", "e00.smali")
+    if os.path.exists(e00_smali):
+        t = open(e00_smali, "r", encoding="utf-8").read()
+        nt = re.sub(
+            r'    new-instance (p\d+|v\d+), Landroid/media/ExifInterface;\s+(?:\.line \d+\s+)*invoke-direct \{\1, (p\d+|v\d+)\}, Landroid/media/ExifInterface;-><init>\(Ljava/io/FileDescriptor;\)V',
+            r'    invoke-static {\2}, Lj$/AndroidIcsCompat;->newExifInterface(Ljava/io/FileDescriptor;)Landroid/media/ExifInterface;\n\n    move-result-object \1',
+            t,
+        )
+        if nt != t:
+            open(e00_smali, "w", encoding="utf-8").write(nt)
+            print("  Patched e00.smali (API 24 ExifInterface(FileDescriptor))!")
+
+    dq4_smali = os.path.join(SMALI_ROOT, "smali_classes5", "dQ4.smali")
+    if os.path.exists(dq4_smali):
+        t = open(dq4_smali, "r", encoding="utf-8").read()
+        nt = re.sub(
+            r'    new-instance (p\d+|v\d+), Landroid/widget/RemoteViews;\s+(?:\.line \d+\s+)*invoke-direct \{\1, (p\d+|v\d+), (p\d+|v\d+)\}, Landroid/widget/RemoteViews;-><init>\(Landroid/widget/RemoteViews;Landroid/widget/RemoteViews;\)V',
+            r'    invoke-static {\2, \3}, Lj$/AndroidIcsCompat;->newRemoteViews(Landroid/widget/RemoteViews;Landroid/widget/RemoteViews;)Landroid/widget/RemoteViews;\n\n    move-result-object \1',
+            t,
+        )
+        if nt != t:
+            open(dq4_smali, "w", encoding="utf-8").write(nt)
+            print("  Patched dQ4.smali (API 16 RemoteViews(RemoteViews, RemoteViews))!")
+
+    # 6) Targeted method rewrites for all remaining unguarded API 18-26 methods & broken j$ signatures
+    API26_METHOD_FIXES = {
+        ("Landroid/widget/PopupWindow;", "getMaxAvailableHeight(Landroid/view/View;IZ)I"):
+            "getMaxAvailableHeight(Landroid/widget/PopupWindow;Landroid/view/View;IZ)I",
+        ("Landroid/app/PendingIntent;", "getForegroundService(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;"):
+            "getForegroundService(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;",
+        ("Landroid/content/ClipDescription;", "getTimestamp()J"):
+            "getClipTimestamp(Landroid/content/ClipDescription;)J",
+        ("Landroid/content/ClipDescription;", "setExtras(Lj$/os/PersistableBundle;)V"):
+            "setClipExtras(Landroid/content/ClipDescription;Lj$/os/PersistableBundle;)V",
+        ("Landroid/content/ClipData;", "addItem(Landroid/content/ContentResolver;Landroid/content/ClipData$Item;)V"):
+            "addClipItem(Landroid/content/ClipData;Landroid/content/ContentResolver;Landroid/content/ClipData$Item;)V",
+        ("Landroid/view/ViewParent;", "onDescendantInvalidated(Landroid/view/View;Landroid/view/View;)V"):
+            "onDescendantInvalidated(Landroid/view/ViewParent;Landroid/view/View;Landroid/view/View;)V",
+        ("Landroid/graphics/drawable/GradientDrawable;", "getColors()[I"):
+            "getColors(Landroid/graphics/drawable/GradientDrawable;)[I",
+        ("Landroid/content/Intent;", "removeFlags(I)V"):
+            "removeFlags(Landroid/content/Intent;I)V",
+        ("Landroid/graphics/Path;", "approximate(F)[F"):
+            "approximatePath(Landroid/graphics/Path;F)[F",
+        ("Landroid/media/MediaPlayer;", "seekTo(JI)V"):
+            "seekTo(Landroid/media/MediaPlayer;JI)V",
+        ("Landroid/widget/TextView;", "getTextDirectionHeuristic()Lj$/text/TextDirectionHeuristic;"):
+            "getTextDirectionHeuristic(Landroid/widget/TextView;)Lj$/text/TextDirectionHeuristic;",
+        ("Landroid/text/BoringLayout;", "isBoring(Ljava/lang/CharSequence;Landroid/text/TextPaint;Lj$/text/TextDirectionHeuristic;ZLandroid/text/BoringLayout$Metrics;)Landroid/text/BoringLayout$Metrics;"):
+            "isBoring(Ljava/lang/CharSequence;Landroid/text/TextPaint;Lj$/text/TextDirectionHeuristic;ZLandroid/text/BoringLayout$Metrics;)Landroid/text/BoringLayout$Metrics;",
+        ("Landroid/bluetooth/BluetoothDevice;", "connectGatt(Landroid/content/Context;ZLj$/bluetooth/BluetoothGattCallback;I)Lj$/bluetooth/BluetoothGatt;"):
+            "connectGatt(Landroid/bluetooth/BluetoothDevice;Landroid/content/Context;ZLj$/bluetooth/BluetoothGattCallback;I)Lj$/bluetooth/BluetoothGatt;",
+        ("Landroid/animation/AnimatorSet;", "getTotalDuration()J"):
+            "getTotalDuration(Landroid/animation/Animator;)J",
+        ("Landroid/animation/AnimatorSet;", "getCurrentPlayTime()J"):
+            "getCurrentPlayTime(Landroid/animation/AnimatorSet;)J",
+        ("Landroid/animation/AnimatorSet;", "setCurrentPlayTime(J)V"):
+            "setCurrentPlayTime(Landroid/animation/AnimatorSet;J)V",
+        ("Landroid/animation/AnimatorSet;", "reverse()V"):
+            "reverseAnimatorSet(Landroid/animation/AnimatorSet;)V",
+        ("Landroid/animation/Animator$AnimatorListener;", "onAnimationStart(Landroid/animation/Animator;Z)V"):
+            "onAnimationStart2(Landroid/animation/Animator$AnimatorListener;Landroid/animation/Animator;Z)V",
+        ("Landroid/animation/Animator$AnimatorListener;", "onAnimationEnd(Landroid/animation/Animator;Z)V"):
+            "onAnimationEnd2(Landroid/animation/Animator$AnimatorListener;Landroid/animation/Animator;Z)V",
+        ("Landroid/view/accessibility/AccessibilityNodeInfo;", "setAvailableExtraData(Ljava/util/List;)V"):
+            "setAvailableExtraData(Landroid/view/accessibility/AccessibilityNodeInfo;Ljava/util/List;)V",
+        ("Landroid/view/accessibility/AccessibilityNodeInfo;", "setDrawingOrder(I)V"):
+            "setDrawingOrder(Landroid/view/accessibility/AccessibilityNodeInfo;I)V",
+        ("Landroid/view/accessibility/AccessibilityNodeInfo;", "setImportantForAccessibility(Z)V"):
+            "setImportantForAccessibility(Landroid/view/accessibility/AccessibilityNodeInfo;Z)V",
+        ("Landroid/view/accessibility/AccessibilityNodeInfo;", "isImportantForAccessibility()Z"):
+            "isImportantForAccessibility(Landroid/view/accessibility/AccessibilityNodeInfo;)Z",
+        ("Landroid/view/accessibility/AccessibilityNodeInfo;", "getHintText()Ljava/lang/CharSequence;"):
+            "getHintText(Landroid/view/accessibility/AccessibilityNodeInfo;)Ljava/lang/CharSequence;",
+        ("Landroid/view/accessibility/AccessibilityNodeInfo;", "isShowingHintText()Z"):
+            "isShowingHintText(Landroid/view/accessibility/AccessibilityNodeInfo;)Z",
+        ("Landroid/app/Activity;", "enterPictureInPictureMode(Landroid/app/PictureInPictureParams;)Z"):
+            "enterPictureInPictureMode(Landroid/app/Activity;Ljava/lang/Object;)Z",
+        ("Landroid/app/Activity;", "setPictureInPictureParams(Landroid/app/PictureInPictureParams;)V"):
+            "setPictureInPictureParams(Landroid/app/Activity;Ljava/lang/Object;)V",
+        ("Landroid/location/Location;", "hasBearingAccuracy()Z"):
+            "hasBearingAccuracy(Landroid/location/Location;)Z",
+        ("Landroid/location/Location;", "getBearingAccuracyDegrees()F"):
+            "getBearingAccuracyDegrees(Landroid/location/Location;)F",
+        ("Landroid/location/Location;", "hasSpeedAccuracy()Z"):
+            "hasSpeedAccuracy(Landroid/location/Location;)Z",
+        ("Landroid/location/Location;", "getSpeedAccuracyMetersPerSecond()F"):
+            "getSpeedAccuracyMetersPerSecond(Landroid/location/Location;)F",
+        ("Landroid/location/Location;", "hasVerticalAccuracy()Z"):
+            "hasVerticalAccuracy(Landroid/location/Location;)Z",
+        ("Landroid/location/Location;", "getVerticalAccuracyMeters()F"):
+            "getVerticalAccuracyMeters(Landroid/location/Location;)F",
+        ("Landroid/view/inputmethod/InputConnectionWrapper;", "closeConnection()V"):
+            "closeConnection(Landroid/view/inputmethod/InputConnectionWrapper;)V",
+        ("Landroid/view/inputmethod/InputConnectionWrapper;", "commitContent(Landroid/view/inputmethod/InputContentInfo;ILandroid/os/Bundle;)Z"):
+            "commitContent(Landroid/view/inputmethod/InputConnectionWrapper;Ljava/lang/Object;ILandroid/os/Bundle;)Z",
+        ("Landroid/view/Window$Callback;", "onPointerCaptureChanged(Z)V"):
+            "onPointerCaptureChanged(Landroid/view/Window$Callback;Z)V",
+        ("Landroid/view/Window$Callback;", "onProvideKeyboardShortcuts(Ljava/util/List;Landroid/view/Menu;I)V"):
+            "onProvideKeyboardShortcuts(Landroid/view/Window$Callback;Ljava/util/List;Landroid/view/Menu;I)V",
+    }
+    API26_TARGET_FILES = [
+        r"smali\q63.1.smali",
+        r"smali\iy0.smali",
+        r"smali\hy0.smali",
+        r"smali\Aj.smali",
+        r"smali\sq.2.smali",
+        r"smali\Vc1.smali",
+        r"smali\yG2.1.smali",
+        r"smali\wp.3.smali",
+        r"smali\org\chromium\device\bluetooth\ChromeBluetoothDevice.smali",
+        r"smali\org\chromium\content\browser\accessibility\AccessibilityNodeInfoBuilder.smali",
+        r"smali\org\chromium\content\browser\accessibility\WebContentsAccessibilityImpl.smali",
+        r"smali\androidx\core\view\accessibility\AccessibilityNodeInfoCompat.smali",
+        r"smali\com\google\android\gms\location\LocationResult.smali",
+        r"smali_classes5\org\chromium\components\browser_ui\widget\SurfaceColorDrawable.smali",
+        r"smali_classes5\org\chromium\chrome\browser\settings\SettingsActivity.smali",
+        r"smali_classes5\org\chromium\chrome\browser\dragdrop\DragAndDropLauncherActivity.smali",
+        r"smali_classes5\org\chromium\chrome\browser\media\PictureInPictureActivity.smali",
+        r"smali_classes5\org\chromium\components\browser_ui\photo_picker\PickerVideoPlayer.smali",
+        r"smali_classes5\zx4.smali",
+        r"smali_classes5\fm0.2.smali",
+        r"smali_classes5\f11.1.smali",
+        r"smali_classes5\vu1.3.smali",
+        r"smali_classes5\nH.1.smali",
+        r"smali_classes6\Mf3.smali",
+        r"smali_classes6\Cf3.smali",
+        r"smali_classes6\P50.smali",
+        r"smali_classes6\pt3.2.smali",
+        r"smali_classes6\Kh2.smali",
+        r"smali_classes6\PT3.smali",
+        r"smali_classes6\b54.smali",
+        r"smali_classes6\te.2.smali",
+    ]
+    api26_patched_files = 0
+    api26_patched_calls = 0
+    def _api26_repl(m):
+        nonlocal api26_patched_calls
+        op, regs, cls, msig = m.group(1), m.group(2), m.group(3), m.group(4)
+        target = API26_METHOD_FIXES.get((cls, msig))
+        if not target:
+            return m.group(0)
+        api26_patched_calls += 1
+        new_op = "invoke-static/range" if "/range" in op else "invoke-static"
+        return f"{new_op} {regs}, Lj$/AndroidIcsCompat;->{target}"
+
+    for rel in API26_TARGET_FILES:
+        fp = os.path.join(SMALI_ROOT, rel)
+        if not os.path.exists(fp):
+            continue
+        t = open(fp, "r", encoding="utf-8").read()
+        nt = INVOKE_ANY_RE.sub(_api26_repl, t)
+        if nt != t:
+            open(fp, "w", encoding="utf-8").write(nt)
+            api26_patched_files += 1
+    if api26_patched_files:
+        print(f"  Patched {api26_patched_calls} unguarded API 18-26 calls across {api26_patched_files} smali files!")
+
+    # 7) Safe AnimatedVectorDrawable / VectorDrawable wrapping (fixes ClassCastException: BitmapDrawable cannot be cast
+    #    to j$.graphics.drawable.AnimatedVectorDrawable / VectorDrawable during Downloads, IPH dialogs, & VectorDrawable cloning!)
+    avd_cast_re = re.compile(r'    check-cast ([vp]\d+), Lj\$/graphics/drawable/AnimatedVectorDrawable;')
+    vd_cast_re  = re.compile(r'    check-cast ([vp]\d+), Lj\$/graphics/drawable/VectorDrawable;')
+    for rel in (
+        r"smali\ol.smali",
+        r"smali_classes5\org\chromium\components\browser_ui\widget\IphDialogView.smali",
+        r"smali_classes5\com\google\android\material\checkbox\b.smali",
+    ):
+        fp = os.path.join(SMALI_ROOT, rel)
+        if os.path.exists(fp):
+            t = open(fp, "r", encoding="utf-8").read()
+            nt = avd_cast_re.sub(
+                r'    invoke-static {\1}, Lj$/AndroidMCompat;->asAnimatedVectorDrawable(Landroid/graphics/drawable/Drawable;)Lj$/graphics/drawable/AnimatedVectorDrawable;\n\n    move-result-object \1',
+                t,
+            )
+            if nt != t:
+                open(fp, "w", encoding="utf-8").write(nt)
+                print(f"  Patched {rel} (safe asAnimatedVectorDrawable -> fixes Download & IPH ClassCastException)!")
+    kx6_fp = os.path.join(SMALI_ROOT, r"smali\KX6.smali")
+    if os.path.exists(kx6_fp):
+        t = open(kx6_fp, "r", encoding="utf-8").read()
+        nt = vd_cast_re.sub(
+            r'    invoke-static {\1}, Lj$/AndroidMCompat;->asVectorDrawable(Landroid/graphics/drawable/Drawable;)Lj$/graphics/drawable/VectorDrawable;\n\n    move-result-object \1',
+            t,
+        )
+        if nt != t:
+            open(kx6_fp, "w", encoding="utf-8").write(nt)
+            print("  Patched smali\\KX6.smali (safe asVectorDrawable -> fixes VectorDrawableCompat clone ClassCastException)!")
 
     # Patch vR6.smali (UpdateMenuItemHelper.b()): suppress BOTH giant '!' badge on ⋮ AND
     # "Chrome can't update / Android version is unsupported" banner row at top of 3-dot Menu!
@@ -2456,6 +2778,7 @@ def main():
 
     # Repackage APK
     print("=== Step 3: Repackaging Chrome 138 for Android 4.0 ICS ===")
+    patch_manifest_disable_external_service(os.path.join(RES_OUT, "AndroidManifest.xml"))
     meta = json.load(open(os.path.join(RES_OUT, "res_meta.json"), "r", encoding="utf-8"))
     flipped_paths = meta["flipped_paths"]
     xml_repls = set(meta["xml_replacements"])

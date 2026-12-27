@@ -388,6 +388,44 @@ for dp, _, fns in os.walk(SRC_DIR):
             )
             assert "sInOnPull" in nt and "sInSetTextApp" in nt and "sInInflate" in nt, "AndroidMCompat recursion guards failed!"
             assert "0x00200000" in nt and "initWindowInsetsReflect" in nt, "AndroidMCompat API 23 fixes failed!"
+            # Fix Notification.Builder.setSmallIcon(Icon): never leave a notification without a valid small icon
+            # (fixes IllegalArgumentException / RemoteServiceException on Android 5.0-7.0 downloads & foreground services!)
+            nt = nt.replace(
+                "    public static Notification.Builder setSmallIcon(Notification.Builder b, Icon i) {\n"
+                "        if (b != null && i != null && i.getResId() != 0) b.setSmallIcon(i.getResId());\n"
+                "        return b;\n"
+                "    }",
+                "    public static Notification.Builder setSmallIcon(Notification.Builder b, Icon i) {\n"
+                "        if (b != null) {\n"
+                "            int rid = (i != null && i.getResId() != 0) ? i.getResId() : android.R.drawable.stat_sys_download_done;\n"
+                "            b.setSmallIcon(rid);\n"
+                "        }\n"
+                "        return b;\n"
+                "    }",
+                1,
+            )
+            # Harden DownloadManager.addCompletedDownload against empty metadata, length<=0, or SecurityException
+            nt = nt.replace(
+                "    public static long addCompletedDownload(DownloadManager dm, String title, String desc, boolean scannable,\n"
+                "            String mimeType, String path, long length, boolean showNotification, Uri uri, Uri referer) {\n"
+                "        return dm.addCompletedDownload(title, desc, scannable, mimeType, path, length, showNotification);\n"
+                "    }",
+                "    public static long addCompletedDownload(DownloadManager dm, String title, String desc, boolean scannable,\n"
+                "            String mimeType, String path, long length, boolean showNotification, Uri uri, Uri referer) {\n"
+                "        if (dm == null || path == null || path.length() == 0) return -1L;\n"
+                "        if (title == null || title.length() == 0) title = \"Download\";\n"
+                "        if (desc == null || desc.length() == 0) desc = title;\n"
+                "        if (mimeType == null || mimeType.length() == 0) mimeType = \"application/octet-stream\";\n"
+                "        if (length <= 0L) length = 1L;\n"
+                "        try {\n"
+                "            return dm.addCompletedDownload(title, desc, scannable, mimeType, path, length, showNotification);\n"
+                "        } catch (Throwable ignored) {\n"
+                "            return -1L;\n"
+                "        }\n"
+                "    }",
+                1,
+            )
+            assert "stat_sys_download_done" in nt and "if (length <= 0L) length = 1L;" in nt, "AndroidMCompat download/notif fixes failed!"
         if fn == "WindowInsets.java":
             nt = (
                 "package j$.view;\n"
@@ -1339,6 +1377,11 @@ public final class IcsMediaConfig {
             // Only needed on Android 4.0-4.4 Dalvik x86 (ART on 5.0+ uses libsigchain SIGSEGV for NPEs & aligns stack to 16B)
             if (Build.VERSION.SDK_INT < 21) {
                 try { nativeInitIcsX86(); } catch (Throwable ignored) {}
+            } else if (Build.VERSION.SDK_INT >= 24) {
+                // Prevent Android 7.0+ FileUriExposedException when opening downloaded files via file:// fallback
+                try {
+                    android.os.StrictMode.class.getMethod("disableDeathOnFileUriExposure").invoke(null);
+                } catch (Throwable ignored) {}
             }
         }
         if (!sRenderInitDone && sAppContext != null) {
@@ -4061,12 +4104,47 @@ public final class AndroidIcsCompat {
         }
     }
 
-    // --- API 24/26 Animator helpers for QJ6.smali ---
+    // --- API 24/26 Animator helpers for QJ6 / Vc1 / b54 / Mf3 / Cf3 ---
     public static long getTotalDuration(android.animation.Animator a) {
         if (a == null) return 0L;
         long d = a.getDuration();
         if (d < 0L) return -1L;
         return a.getStartDelay() + d;
+    }
+    public static long getCurrentPlayTime(android.animation.AnimatorSet set) {
+        if (set == null) return 0L;
+        try {
+            java.util.ArrayList<android.animation.Animator> kids = set.getChildAnimations();
+            if (kids != null) {
+                for (int i = 0; i < kids.size(); i++) {
+                    android.animation.Animator c = kids.get(i);
+                    if (c instanceof android.animation.ValueAnimator) {
+                        return ((android.animation.ValueAnimator) c).getCurrentPlayTime();
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return 0L;
+    }
+    public static void reverseAnimatorSet(android.animation.AnimatorSet set) {
+        if (set == null) return;
+        try {
+            java.util.ArrayList<android.animation.Animator> kids = set.getChildAnimations();
+            if (kids != null) {
+                for (int i = 0; i < kids.size(); i++) {
+                    android.animation.Animator c = kids.get(i);
+                    if (c instanceof android.animation.ValueAnimator) {
+                        ((android.animation.ValueAnimator) c).reverse();
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+    public static void onAnimationStart2(android.animation.Animator.AnimatorListener l, android.animation.Animator a, boolean isReverse) {
+        if (l != null) l.onAnimationStart(a);
+    }
+    public static void onAnimationEnd2(android.animation.Animator.AnimatorListener l, android.animation.Animator a, boolean isReverse) {
+        if (l != null) l.onAnimationEnd(a);
     }
     public static void setCurrentPlayTime(android.animation.AnimatorSet set, long playTime) {
         if (set == null) return;
@@ -4082,6 +4160,202 @@ public final class AndroidIcsCompat {
             }
         } catch (Throwable ignored) {}
     }
+
+    // --- API 16-26 crash-prevention compat helpers (Downloads, Android 7.0, Clipboard, Accessibility, UI) ---
+    private static volatile boolean sSpinnerReflectInit;
+    private static Class<?> sThemedSpinnerCls;
+    private static java.lang.reflect.Method sSpinnerGetTheme, sSpinnerSetTheme;
+    public static void applySpinnerAdapterTheme(android.widget.SpinnerAdapter adapter, android.content.res.Resources.Theme theme) {
+        if (adapter == null || theme == null || android.os.Build.VERSION.SDK_INT < 23) return;
+        try {
+            if (!sSpinnerReflectInit) {
+                try {
+                    sThemedSpinnerCls = Class.forName("android.widget.ThemedSpinnerAdapter");
+                    sSpinnerGetTheme = sThemedSpinnerCls.getMethod("getDropDownViewTheme");
+                    sSpinnerSetTheme = sThemedSpinnerCls.getMethod("setDropDownViewTheme", android.content.res.Resources.Theme.class);
+                } catch (Throwable ignored) {}
+                sSpinnerReflectInit = true;
+            }
+            if (sThemedSpinnerCls != null && sThemedSpinnerCls.isInstance(adapter) && sSpinnerGetTheme != null && sSpinnerSetTheme != null) {
+                Object cur = sSpinnerGetTheme.invoke(adapter);
+                if (!j$.util.Objects.equals(cur, theme)) {
+                    sSpinnerSetTheme.invoke(adapter, theme);
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static volatile boolean sPopupMaxHInit;
+    private static java.lang.reflect.Method sPopupMaxH3;
+    public static int getMaxAvailableHeight(PopupWindow pw, View anchor, int yOffset, boolean ignoreBottomDecorations) {
+        if (pw == null || anchor == null) return 0;
+        if (android.os.Build.VERSION.SDK_INT >= 24) {
+            if (!sPopupMaxHInit) {
+                try {
+                    sPopupMaxH3 = PopupWindow.class.getMethod("getMaxAvailableHeight", View.class, int.class, boolean.class);
+                } catch (Throwable ignored) {}
+                sPopupMaxHInit = true;
+            }
+            if (sPopupMaxH3 != null) {
+                try { return ((Integer) sPopupMaxH3.invoke(pw, anchor, Integer.valueOf(yOffset), Boolean.valueOf(ignoreBottomDecorations))).intValue(); }
+                catch (Throwable ignored) {}
+            }
+        }
+        return pw.getMaxAvailableHeight(anchor, yOffset);
+    }
+
+    private static volatile boolean sPiFgInit;
+    private static java.lang.reflect.Method sPiGetFgSvc;
+    public static PendingIntent getForegroundService(Context ctx, int req, Intent intent, int flags) {
+        if (ctx == null) return null;
+        if (android.os.Build.VERSION.SDK_INT >= 26) {
+            if (!sPiFgInit) {
+                try {
+                    sPiGetFgSvc = PendingIntent.class.getMethod("getForegroundService", Context.class, int.class, Intent.class, int.class);
+                } catch (Throwable ignored) {}
+                sPiFgInit = true;
+            }
+            if (sPiGetFgSvc != null) {
+                try { return (PendingIntent) sPiGetFgSvc.invoke(null, ctx, Integer.valueOf(req), intent, Integer.valueOf(flags)); }
+                catch (Throwable ignored) {}
+            }
+        }
+        return PendingIntent.getService(ctx, req, intent, flags);
+    }
+
+    private static volatile boolean sClipTsInit;
+    private static java.lang.reflect.Method sClipGetTs;
+    public static long getClipTimestamp(ClipDescription cd) {
+        if (cd == null) return 0L;
+        if (android.os.Build.VERSION.SDK_INT >= 26) {
+            if (!sClipTsInit) {
+                try { sClipGetTs = ClipDescription.class.getMethod("getTimestamp"); } catch (Throwable ignored) {}
+                sClipTsInit = true;
+            }
+            if (sClipGetTs != null) {
+                try { return ((Long) sClipGetTs.invoke(cd)).longValue(); } catch (Throwable ignored) {}
+            }
+        }
+        return 0L;
+    }
+    public static void setClipExtras(ClipDescription cd, j$.os.PersistableBundle pb) {}
+    public static void addClipItem(ClipData cd, ContentResolver cr, ClipData.Item item) {
+        if (cd != null && item != null) cd.addItem(item);
+    }
+
+    private static final ThreadLocal<java.util.Random> sThreadRandom = new ThreadLocal<java.util.Random>() {
+        @Override protected java.util.Random initialValue() { return new java.util.Random(); }
+    };
+    public static java.util.Random currentRandom() {
+        return sThreadRandom.get();
+    }
+
+    public static void onDescendantInvalidated(ViewParent vp, View child, View target) {
+        if (vp instanceof View) {
+            ((View) vp).invalidate();
+        }
+    }
+
+    private static volatile boolean sGdColorsInit;
+    private static java.lang.reflect.Method sGdGetColors;
+    public static int[] getColors(android.graphics.drawable.GradientDrawable gd) {
+        if (gd == null) return null;
+        if (android.os.Build.VERSION.SDK_INT >= 24) {
+            if (!sGdColorsInit) {
+                try { sGdGetColors = android.graphics.drawable.GradientDrawable.class.getMethod("getColors"); } catch (Throwable ignored) {}
+                sGdColorsInit = true;
+            }
+            if (sGdGetColors != null) {
+                try { return (int[]) sGdGetColors.invoke(gd); } catch (Throwable ignored) {}
+            }
+        }
+        return null;
+    }
+
+    public static void removeFlags(Intent intent, int flags) {
+        if (intent != null) {
+            intent.setFlags(intent.getFlags() & ~flags);
+        }
+    }
+
+    public static float[] approximatePath(Path path, float acceptableError) {
+        if (path == null) return new float[] { 0f, 0f, 0f, 1f, 1f, 1f };
+        try {
+            android.graphics.PathMeasure pm = new android.graphics.PathMeasure(path, false);
+            float total = pm.getLength();
+            if (total <= 0f) return new float[] { 0f, 0f, 0f, 1f, 1f, 1f };
+            int steps = 32;
+            float[] out = new float[(steps + 1) * 3];
+            float[] pos = new float[2];
+            for (int i = 0; i <= steps; i++) {
+                float frac = (float) i / (float) steps;
+                pm.getPosTan(total * frac, pos, null);
+                out[i * 3] = frac;
+                out[i * 3 + 1] = pos[0];
+                out[i * 3 + 2] = pos[1];
+            }
+            return out;
+        } catch (Throwable ignored) {
+            return new float[] { 0f, 0f, 0f, 1f, 1f, 1f };
+        }
+    }
+
+    public static void seekTo(android.media.MediaPlayer mp, long msec, int mode) {
+        if (mp != null) mp.seekTo((int) msec);
+    }
+
+    public static android.media.ExifInterface newExifInterface(java.io.FileDescriptor fd) throws java.io.IOException {
+        if (android.os.Build.VERSION.SDK_INT >= 24 && fd != null) {
+            try {
+                java.lang.reflect.Constructor<android.media.ExifInterface> c =
+                    android.media.ExifInterface.class.getConstructor(java.io.FileDescriptor.class);
+                return c.newInstance(fd);
+            } catch (java.lang.reflect.InvocationTargetException ite) {
+                if (ite.getCause() instanceof java.io.IOException) throw (java.io.IOException) ite.getCause();
+            } catch (Throwable ignored) {}
+        }
+        throw new java.io.IOException("ExifInterface(FileDescriptor) requires API 24");
+    }
+
+    public static j$.text.TextDirectionHeuristic getTextDirectionHeuristic(TextView tv) {
+        return j$.text.TextDirectionHeuristics.FIRSTSTRONG_LTR;
+    }
+
+    public static android.text.BoringLayout.Metrics isBoring(
+            CharSequence text, android.text.TextPaint paint,
+            j$.text.TextDirectionHeuristic textDir, boolean fallbackLineSpacing,
+            android.text.BoringLayout.Metrics metrics) {
+        return android.text.BoringLayout.isBoring(text, paint, metrics);
+    }
+
+    public static j$.bluetooth.BluetoothGatt connectGatt(
+            android.bluetooth.BluetoothDevice dev, Context ctx, boolean autoConnect,
+            j$.bluetooth.BluetoothGattCallback cb, int transport) {
+        return null;
+    }
+
+    public static void setAvailableExtraData(android.view.accessibility.AccessibilityNodeInfo n, List<String> data) {}
+    public static void setDrawingOrder(android.view.accessibility.AccessibilityNodeInfo n, int order) {}
+    public static void setImportantForAccessibility(android.view.accessibility.AccessibilityNodeInfo n, boolean imp) {}
+    public static boolean isImportantForAccessibility(android.view.accessibility.AccessibilityNodeInfo n) { return true; }
+    public static CharSequence getHintText(android.view.accessibility.AccessibilityNodeInfo n) { return null; }
+    public static boolean isShowingHintText(android.view.accessibility.AccessibilityNodeInfo n) { return false; }
+
+    public static boolean enterPictureInPictureMode(Activity a, Object params) { return false; }
+    public static void setPictureInPictureParams(Activity a, Object params) {}
+    public static Object requestDragAndDropPermissions(Activity a, android.view.DragEvent ev) { return null; }
+
+    public static boolean hasBearingAccuracy(android.location.Location loc) { return false; }
+    public static float getBearingAccuracyDegrees(android.location.Location loc) { return 0f; }
+    public static boolean hasSpeedAccuracy(android.location.Location loc) { return false; }
+    public static float getSpeedAccuracyMetersPerSecond(android.location.Location loc) { return 0f; }
+    public static boolean hasVerticalAccuracy(android.location.Location loc) { return false; }
+    public static float getVerticalAccuracyMeters(android.location.Location loc) { return 0f; }
+
+    public static void closeConnection(android.view.inputmethod.InputConnectionWrapper icw) {}
+    public static boolean commitContent(android.view.inputmethod.InputConnectionWrapper icw, Object info, int flags, Bundle opts) { return false; }
+    public static void onPointerCaptureChanged(android.view.Window.Callback cb, boolean hasCapture) {}
+    public static void onProvideKeyboardShortcuts(android.view.Window.Callback cb, List<?> data, android.view.Menu menu, int deviceId) {}
 }
 """)
 

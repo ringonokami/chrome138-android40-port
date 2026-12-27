@@ -1,6 +1,6 @@
-# Chrome 138 Port for Android 4.0+ (ICS / Jelly Bean / KitKat / Lollipop / Marshmallow)
+# Chrome 138 Port for Android 4.0–7.1 (ICS / JB / KK / LP / MM / Nougat)
 
-Porting toolkit and compatibility shims to run **Google Chrome 138** (originally requiring Android 8.0 / API 26+) on **Android 4.0 Ice Cream Sandwich (API 14)** through **Android 6.0 Marshmallow (API 23)**, supporting both **ARMv7 (`armeabi-v7a`)** and **x86**.
+Porting toolkit and compatibility shims to run **Google Chrome 138** (originally requiring Android 8.0 / API 26+) on **Android 4.0 Ice Cream Sandwich (API 14)** through **Android 7.1 Nougat (API 25)**, supporting both **ARMv7 (`armeabi-v7a`)** and **x86**.
 
 > **Ported by:** [@_ringokami](https://x.com/_ringokami)
 
