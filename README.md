@@ -9,23 +9,25 @@ Porting toolkit and compatibility shims to run **Google Chrome 138** (originally
 ## Features & Compatibility Shims
 
 - **Native C Shims (`build_shims_ics.py`)**:
-  - `libaaudio.so`: AAudio / Android NDK API 21–26+ shim (AudioTrack / OpenSL ES fallback, `ASurfaceTexture`, `ATrace`, etc.)
+  - `libaaudio.so`: AAudio / Android NDK API 21–26+ shim (AudioTrack / OpenSL ES fallback, `ASurfaceTexture`, `ATrace`, `sigaction`-based `signal()`, etc.)
   - `libmediandk.so`: MediaNDK (`AMediaCodec` / `AMediaFormat` / `AMediaCrypto`) compatibility layer
-  - `libOpenKKES.so`: OpenSL ES audio compatibility wrapper (float32-to-PCM16 conversion, real `SL_IID_*` pointer translation for Android 4.0–4.2 `libwilhelm.so`, preloaded for Android 4.0–4.2 Bionic `dlopen`)
-  - `libEG_.so`: EGL 1.4 wrapper that prevents GLES 3.0 / missing-`EGL_KHR_fence_sync` `SIGSEGV` crashes on Android 4.0–4.2 GPUs (e.g., Adreno 320, ICS x86) and handles surfaceless `eglMakeCurrent` via per-config 1×1 Pbuffers
+  - `libOpenKKES.so`: OpenSL ES audio compatibility wrapper (float32-to-PCM16 conversion, real `SL_IID_*` pointer translation for Android 4.0–4.2 `libwilhelm.so`, soname-first `dlopen` for Android 7.0+ linker namespaces)
+  - `libEG_.so`: EGL 1.4 wrapper that guards legacy GLES 2.0 GPUs (Adreno 200/220/225, Mali-400 MP2/MP4, PowerVR SGX) across Android 4.0–5.x+ (including `ro.opengles.version < 0x30000` devices), strips corrupting partial-update/damage/buffer-age/surfaceless EGL extensions, adds RGBA8888 → RGB565 `eglChooseConfig` fallback, prevents missing-`EGL_KHR_fence_sync` `SIGSEGV`, and handles surfaceless `eglMakeCurrent` via per-config 1×1 Pbuffers
   - ELF patching for Android 4.0–4.3 `linker` (`PT_GNU_RELRO` removal, pure-BSS `PT_LOAD` merging, H.264 hardware-decode priority over software VP9/AV1)
 - **Java / Dalvik Compatibility Layer (`gen_icscompat.py`)**:
-  - 240+ `j$.*` compatibility classes compiled against `android-15.jar` into **DEX 035** for Dalvik (including hardware-VSync `Choreographer` delegation on API 16+ and `AudioTrack.getTimestamp()` playback-head fallback on API < 19)
+  - 240+ `j$.*` compatibility classes compiled against `android-15.jar` into **DEX 035** for Dalvik (including streaming 32 KB `MultiDexCompat` for low-RAM 768 MB–1 GB devices, hardware-VSync `Choreographer` delegation on API 16+, and `AudioTrack.getTimestamp()` playback-head fallback on API < 19)
+  - Automatic low-RAM (`<= 1 GB` / `<= 768 MB`) and legacy GLES 2.0 GPU (`reqGlEsVersion < 0x30000`) profiling (`--enable-low-end-device-mode`, `--disable-gpu-rasterization`, `--disable-partial-raster`, `--disable-zero-copy`, safe GL extension allowlisting)
   - `IcsMediaConfig` with built-in Settings toggles (`⋮` → Settings):
     - **HW Video Codec** toggle (API 16+)
     - **VP9 / AV1 Video Codecs** toggle (default OFF on ARMv7 for H.264 hardware priority; dynamically restores VP9/AV1 in `libmonochrome.so` when enabled)
     - **Lightweight 720p Rendering** toggle (for high-resolution devices such as 1080p/1200p tablets)
-    - **Show Discover Feed** toggle (default ON; turn OFF to reduce New Tab Page memory usage)
+    - **Show Discover Feed** toggle (default ON on 1 GB+ devices, default OFF on <= 768 MB devices to prevent NTP OOM; freely toggleable in Settings)
   - Forces Phone UI (`ToolbarPhone`) on Android 4.x `sw600dp` tablets to prevent tab-strip scaling glitches
 - **APK & Smali Patcher (`build_ics_apk.py`)**:
   - Repackages Chrome 138 (`minSdk=14`, co-installable package `com.androidics.chrome`)
+  - Disables `android:externalService` in binary `AndroidManifest.xml` and strips `BIND_EXTERNAL_SERVICE` for Android 7.0–7.1.2 (Nougat / LineageOS 14.1) compatibility
   - Downgrades DEX headers to DEX 035 for Dalvik
-  - Patches API 24–26+ calls (`Configuration.colorMode`, `GradientDrawable.getColor`, `HubLayout` instant tab switcher, `CompositorViewHolder` layout fix, etc.)
+  - Patches API 16–26+ calls (`Configuration.colorMode`, `GradientDrawable.getColor`, `AppCompatSpinner` / `AnimatedVectorDrawable` download crashes, `AccessibilityNodeInfo`, `Clipboard`, `HubLayout` instant tab switcher, `CompositorViewHolder` layout fix, etc.)
 
 ---
 
@@ -43,6 +45,7 @@ Porting toolkit and compatibility shims to run **Google Chrome 138** (originally
 
 ## Known Limitations
 
+- **Hardware CPU Requirement (`ARMv7 + VFPv3 + NEON` or `x86`)**: Official Chrome 138 `libmonochrome.so` is compiled for **ARMv7-A + VFPv3 + NEON** (or x86). Older **ARMv6** devices (e.g., Samsung Galaxy Y GT-S5360 with Broadcom BCM21553 / 290 MB RAM) and non-NEON ARMv7 devices (e.g., Tegra 2) cannot execute the native binary due to hardware instruction-set and RAM limits.
 - **Google Account Sync (Chrome Sign-In)**: Native Chrome Sync requires Google Play Services signature verification matching Google's private signing key and `com.android.chrome` package name, so it cannot work in a re-signed port. **Web-based Google login** (`accounts.google.com`, YouTube, Gmail, Search) works normally.
 
 ---

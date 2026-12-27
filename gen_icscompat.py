@@ -6,7 +6,7 @@ Generate & compile Android 4.0 ICS (API 14/15) Java compatibility library (`icsc
     SparseLongArray, AtomicFile, Settings$Global, X509TrustManagerExtensions, Objects, StandardCharsets,
     dual-mode MediaCodec/MediaFormat/MediaCodecInfo/MediaCodecList/MediaCrypto, IcsMediaConfig, etc.)
   - Adds j$.AndroidIcsCompat for all 293 missing API 16-19 methods & 6 missing fields
-  - Compiles strictly against ANDROID_HOME\\platforms\\android-15\\android.jar (-source 7 -target 7 -> DEX 035)!
+  - Compiles strictly against <ANDROID_SDK>/platforms/android-15/android.jar (-source 7 -target 7 -> DEX 035)!
 """
 import os
 import re
@@ -16,16 +16,16 @@ import zipfile
 
 PROJ = r"."
 KK_PROJ = r"../chrome138-kk-port"
-M_J8_SRC = r"~\.gemini\antigravity\scratch\chrome138-m-port\j8compat_src"
+M_J8_SRC = r"../chrome138-m-port/j8compat_src"
 SRC_DIR = os.path.join(PROJ, "icscompat_src")
 CLS_DIR = os.path.join(PROJ, "icscompat_cls")
 SMALI_DIR = os.path.join(PROJ, "icscompat_smali")
 
-JAVAC = r"ANDROID_ROOT\jdk\bin\javac.exe"
-JAVA = r"ANDROID_ROOT\jdk\bin\java.exe"
-ANDROID_15 = r"ANDROID_HOME\platforms\android-15\android.jar"
-DX = r"ANDROID_HOME\build-tools\28.0.3\lib\dx.jar"
-APKTOOL = r"~\.gemini\antigravity\scratch\chrome-gb-port\tools\apktool.jar"
+JAVAC = r"javac"
+JAVA = r"java"
+ANDROID_15 = r"<ANDROID_SDK>/platforms/android-15/android.jar"
+DX = r"<ANDROID_SDK>/build-tools/28.0.3/lib/dx.jar"
+APKTOOL = r"tools/apktool.jar"
 
 os.makedirs(PROJ, exist_ok=True)
 for d in (SRC_DIR, CLS_DIR, SMALI_DIR):
@@ -1778,6 +1778,82 @@ public final class IcsMediaConfig {
         } catch (Throwable ignored) {}
     }
 
+    private static volatile long sTotalRamKb = -1L;
+    private static volatile int sGlEsVersion = -1;
+
+    public static long getTotalRamKb() {
+        long cached = sTotalRamKb;
+        if (cached >= 0L) return cached;
+        long kb = 0L;
+        java.io.BufferedReader br = null;
+        try {
+            br = new java.io.BufferedReader(new java.io.FileReader("/proc/meminfo"), 512);
+            String line;
+            while ((line = br.readLine()) != null) {
+                if (line.startsWith("MemTotal:")) {
+                    boolean seenDigit = false;
+                    for (int i = 9; i < line.length(); i++) {
+                        char c = line.charAt(i);
+                        if (c >= '0' && c <= '9') {
+                            kb = kb * 10L + (c - '0');
+                            seenDigit = true;
+                        } else if (seenDigit) {
+                            break;
+                        }
+                    }
+                    break;
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (br != null) { try { br.close(); } catch (Throwable ignored) {} }
+        }
+        sTotalRamKb = kb;
+        return kb;
+    }
+
+    public static boolean isUltraLowRam() {
+        // <= 768 MB RAM devices (e.g. Samsung GT-S7562i 768MB, Galaxy J1 mini 768MB)
+        long kb = getTotalRamKb();
+        return (kb > 0L && kb <= 850000L);
+    }
+
+    public static boolean isVeryLowRam() {
+        // <= 1 GB RAM devices (e.g. Galaxy S2 LTE 1GB, GT-S7562i 768MB, Galaxy J1 mini 768MB)
+        long kb = getTotalRamKb();
+        if (kb > 0L && kb <= 1150000L) return true;
+        try {
+            if (sAppContext != null) {
+                android.app.ActivityManager am = (android.app.ActivityManager) sAppContext.getSystemService(Context.ACTIVITY_SERVICE);
+                if (am != null && am.getMemoryClass() <= 64) return true;
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    public static int getGlEsVersion() {
+        int cached = sGlEsVersion;
+        if (cached >= 0) return cached;
+        int ver = 0;
+        try {
+            if (sAppContext != null) {
+                android.app.ActivityManager am = (android.app.ActivityManager) sAppContext.getSystemService(Context.ACTIVITY_SERVICE);
+                if (am != null) {
+                    android.content.pm.ConfigurationInfo ci = am.getDeviceConfigurationInfo();
+                    if (ci != null) ver = ci.reqGlEsVersion;
+                }
+            }
+        } catch (Throwable ignored) {}
+        sGlEsVersion = ver;
+        return ver;
+    }
+
+    public static boolean isLegacyGles2() {
+        // Detects GLES 2.0 GPUs (Adreno 200/220/225, Mali-400 MP2/MP4, PowerVR SGX) even on Android 5.0+!
+        int ver = getGlEsVersion();
+        return (ver > 0 && ver < 0x00030000);
+    }
+
     public static String[] mergeIcsPerfArgs(String[] orig) {
         ArrayList<String> list = new ArrayList<String>();
         if (orig != null) {
@@ -1788,17 +1864,22 @@ public final class IcsMediaConfig {
         boolean hwVideo = isHwVideoCodecEnabled();
         int cores = 1;
         try { cores = Runtime.getRuntime().availableProcessors(); } catch (Throwable ignored) {}
-        int rasterThreads = (cores >= 4) ? 2 : 1;
-        boolean lowRam = false;
-        try {
-            if (sAppContext != null) {
-                android.app.ActivityManager am = (android.app.ActivityManager) sAppContext.getSystemService(Context.ACTIVITY_SERVICE);
-                if (am != null) {
-                    // API 5+: <= 64MB heap class = low-RAM (512-768MB) device; 1GB-2GB+ devices have >= 96MB
-                    lowRam = (am.getMemoryClass() <= 64);
-                }
-            }
-        } catch (Throwable ignored) {}
+        boolean veryLowRam = isVeryLowRam();
+        boolean ultraLowRam = isUltraLowRam();
+        boolean legacyGles2 = isLegacyGles2();
+        boolean legacyGpu = (Build.VERSION.SDK_INT < 21) || legacyGles2;
+        int rasterThreads = (veryLowRam || cores < 4) ? 1 : 2;
+        String diskCacheFlag = veryLowRam ? "--disk-cache-size=6291456" : "--disk-cache-size=12582912";
+        String mediaCacheFlag = veryLowRam ? "--media-cache-size=4194304" : "--media-cache-size=8388608";
+
+        android.util.Log.i("IcsMediaConfig",
+            "Perf profile: sdk=" + Build.VERSION.SDK_INT
+            + " ramKb=" + getTotalRamKb()
+            + " gles=0x" + Integer.toHexString(getGlEsVersion())
+            + " legacyGpu=" + legacyGpu
+            + " veryLowRam=" + veryLowRam
+            + " ultraLowRam=" + ultraLowRam);
+
         String[] extra = new String[] {
             "--disable-site-isolation-trials",
             "--disable-back-forward-cache",
@@ -1822,33 +1903,50 @@ public final class IcsMediaConfig {
             "--disable-speech-api",
             "--no-pings",
             "--disable-breakpad",
-            "--disk-cache-size=12582912",
-            "--media-cache-size=8388608",
+            diskCacheFlag,
+            mediaCacheFlag,
             "--disable-features=BackForwardCache,UseWritePixelsYUV,UseAAudioDriver,UseAAudioInput,FeedInteractiveRefresh,InterestFeedV2Autoplay,SpareRendererForSitePerProcess,AndroidWarmUpSpareRendererWithTimeout,Prerender2,Prerender2InNewTab,NoStatePrefetch,PreconnectToSearch,NavigationPredictor,SearchPrefetchServicePrefetching,SearchNavigationPrefetch,LoadingPredictorUseOptimizationGuide,LCPPAutoPreconnectLcpOrigin,OptimizationHints,OptimizationGuideModelDownloading,OptimizationGuideOnDeviceModel,OptimizationGuideFetching,PageEntitiesPageContentAnnotations,PageContentAnnotations,PaintPreviewShowOnStartup,SegmentationPlatform,PreloadMediaEngagementData,CommerceHintAndroid,CommerceMerchantViewer,ContextualPageActions,ShoppingList,PriceChangeModule,PriceInsights,TabResumptionModule,SafetyHub,SafetyHubMagicStack,MagicStackAndroid,Fledge,Topics,BrowsingTopics,AttributionReportingCrossAppWeb,BackgroundFetch,SpeculationRulesPrefetchFuture,AutofillServerCommunication,AutofillEnableAccountWalletStorage,LiveCaption,ReadAnything,ReadAloud,ReadAloudPlayback,LensStandalone,LensCameraAssistedSearch,WebFeed,HistoryEmbeddings,Compose,TabOrganization,AuxiliarySearchDonation,ContextualSearch,WebPayments,PrivacySandboxAdsAPIsOverride,PrivacySandboxSettings4,TrackingProtection3pcd,MediaRouter,CastMediaRouteProvider,DialMediaRouteProvider"
                 + (isDiscoverEnabled() ? "" : ",InterestFeedV2")
         };
-        if (lowRam && !list.contains("--js-flags=--optimize-for-size")) {
-            list.add("--js-flags=--optimize-for-size");
+        if (veryLowRam || Build.VERSION.SDK_INT < 19) {
+            if (!list.contains("--enable-low-end-device-mode")) list.add("--enable-low-end-device-mode");
+        }
+        if (veryLowRam) {
+            if (!list.contains("--js-flags=--optimize-for-size")) list.add("--js-flags=--optimize-for-size");
+            String[] lowRamGpu = new String[] {
+                "--gpu-rasterization-msaa-sample-count=0",
+                "--default-tile-width=256",
+                "--default-tile-height=256",
+                "--enable-low-res-tiling",
+                "--force-gpu-mem-available-mb=32"
+            };
+            for (int i = 0; i < lowRamGpu.length; i++) {
+                if (!list.contains(lowRamGpu[i])) list.add(lowRamGpu[i]);
+            }
         }
         for (int i = 0; i < extra.length; i++) {
             if (!list.contains(extra[i])) list.add(extra[i]);
         }
-        // On Android 4.0-4.4 (old GLES 2.0 GPUs like Adreno 200/300/320, Mali-400, SGX):
-        // Avoid Skia Ganesh GPU rasterization / 2D canvas stalls/freezes while keeping fast HW compositing.
-        if (Build.VERSION.SDK_INT < 21) {
-            if (!list.contains("--disable-gpu-rasterization")) list.add("--disable-gpu-rasterization");
-            if (!list.contains("--disable-accelerated-2d-canvas")) list.add("--disable-accelerated-2d-canvas");
-            String extFlag = (Build.VERSION.SDK_INT < 18)
-                ? "--disable-gl-extensions=EGL_KHR_surfaceless_context,GL_EXT_texture_rg"
-                : "--disable-gl-extensions=EGL_KHR_surfaceless_context";
-            if (!list.contains(extFlag)) {
-                list.add(extFlag);
+        // On Android 4.0-4.4 AND any legacy GLES 2.0 GPU even on Android 5.0+ (Adreno 200/220/225, Mali-400 MP2/MP4, SGX):
+        // Avoid Skia Ganesh GPU rasterization / 2D canvas / partial damage / broken GL extension rendering corruption!
+        if (legacyGpu) {
+            String[] legacyFlags = new String[] {
+                "--disable-gpu-rasterization",
+                "--disable-accelerated-2d-canvas",
+                "--disable-partial-raster",
+                "--disable-zero-copy",
+                "--disable-gpu-memory-buffer-video-frames",
+                "--gpu-rasterization-msaa-sample-count=0",
+                "--disable-gl-extensions=EGL_KHR_surfaceless_context,EGL_KHR_partial_update,EGL_KHR_swap_buffers_with_damage,EGL_EXT_swap_buffers_with_damage,EGL_EXT_buffer_age,GL_EXT_texture_rg,GL_EXT_unpack_subimage,GL_QCOM_tiled_rendering,GL_EXT_multisampled_render_to_texture,GL_IMG_multisampled_render_to_texture,GL_EXT_discard_framebuffer,GL_OES_mapbuffer,GL_EXT_map_buffer_range"
+            };
+            for (int i = 0; i < legacyFlags.length; i++) {
+                if (!list.contains(legacyFlags[i])) list.add(legacyFlags[i]);
             }
-            if (Build.VERSION.SDK_INT < 18 && !list.contains("--disable-webgl2")) {
+            if ((Build.VERSION.SDK_INT < 19 || legacyGles2) && !list.contains("--disable-webgl2")) {
                 list.add("--disable-webgl2");
             }
         }
-        if (sRenderScaleActive) {
+        if (sRenderScaleActive && !veryLowRam) {
             String[] lowResGpu = new String[] {
                 "--gpu-rasterization-msaa-sample-count=0",
                 "--default-tile-width=256",
@@ -2165,11 +2263,12 @@ public final class IcsMediaConfig {
     }
 
     public static boolean isDiscoverEnabled() {
+        boolean defVal = !isUltraLowRam();
         try {
-            if (sAppContext == null) return true;
-            return sAppContext.getSharedPreferences(PREFS_NAME, 0).getBoolean("ics_discover_enabled", true);
+            if (sAppContext == null) return defVal;
+            return sAppContext.getSharedPreferences(PREFS_NAME, 0).getBoolean("ics_discover_enabled", defVal);
         } catch (Throwable ignored) {
-            return true;
+            return defVal;
         }
     }
 
@@ -4599,6 +4698,229 @@ public class IcsOverlayPopupWindow extends PopupWindow {
         if (mDismissListener != null) {
             try { mDismissListener.onDismiss(); } catch (Throwable ignored) {}
         }
+    }
+}
+""")
+
+# 8c. Low-Memory Streaming MultiDexCompat (32 KB buffer instead of 24+ MB ByteArrayOutputStream spike!)
+#     Prevents Dalvik OutOfMemoryError on launch on 768 MB - 1 GB ICS/JB devices (Galaxy S2 LTE, GT-S7562i)!
+add("j$/MultiDexCompat.java", """
+package j$;
+
+import android.content.Context;
+import android.content.pm.ApplicationInfo;
+import android.os.Build;
+import android.util.Log;
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.RandomAccessFile;
+import java.lang.reflect.Array;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.zip.CRC32;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
+import java.util.zip.ZipOutputStream;
+
+public final class MultiDexCompat {
+    private static final String TAG = "ChromeKKMultiDex";
+    private static volatile boolean sInstalled = false;
+
+    public static synchronized void install(Context context) {
+        if (sInstalled || context == null) return;
+        sInstalled = true;
+
+        // Preload ICS/KitKat native compatibility shims before libmonochrome.so is ever loaded
+        try { System.loadLibrary("aaudio"); } catch (Throwable t) { Log.w(TAG, "preload aaudio: " + t); }
+        try { System.loadLibrary("mediandk"); } catch (Throwable t) { Log.w(TAG, "preload mediandk: " + t); }
+        try { System.loadLibrary("OpenKKES"); } catch (Throwable t) { Log.w(TAG, "preload OpenKKES: " + t); }
+        try { System.loadLibrary("EG_"); } catch (Throwable t) { Log.w(TAG, "preload EG_: " + t); }
+
+        if (Build.VERSION.SDK_INT >= 21) return;
+
+        try {
+            ApplicationInfo appInfo = context.getApplicationInfo();
+            if (appInfo == null || appInfo.sourceDir == null) return;
+            File sourceApk = new File(appInfo.sourceDir);
+            File dexDir = new File(appInfo.dataDir, "kk_multidex");
+            File optDir = new File(dexDir, "odex");
+            dexDir.mkdirs();
+            optDir.mkdirs();
+
+            File lockFile = new File(dexDir, "install.lock");
+            RandomAccessFile raf = new RandomAccessFile(lockFile, "rw");
+            FileChannel ch = raf.getChannel();
+            FileLock lock = ch.lock();
+            List<File> secondaryZips = new ArrayList<File>();
+            try {
+                String stamp = sourceApk.length() + "_" + sourceApk.lastModified();
+                File stampFile = new File(dexDir, "stamp.txt");
+                boolean valid = false;
+                if (stampFile.exists()) {
+                    try {
+                        byte[] sb = new byte[128];
+                        FileInputStream fis = new FileInputStream(stampFile);
+                        int n = fis.read(sb);
+                        fis.close();
+                        if (n > 0 && stamp.equals(new String(sb, 0, n, "UTF-8").trim())) {
+                            valid = true;
+                        }
+                    } catch (Throwable ignored) {}
+                }
+
+                ZipFile apkZip = new ZipFile(sourceApk);
+                try {
+                    byte[] copyBuf = new byte[32768];
+                    for (int idx = 2; idx <= 20; idx++) {
+                        String entryName = "classes" + idx + ".dex";
+                        ZipEntry ze = apkZip.getEntry(entryName);
+                        if (ze == null) break;
+                        File outZip = new File(dexDir, "classes" + idx + ".zip");
+                        if (!valid || !outZip.exists() || outZip.length() < 64) {
+                            extractDexToStoredZip(apkZip, ze, outZip, copyBuf);
+                        }
+                        secondaryZips.add(outZip);
+                    }
+                } finally {
+                    apkZip.close();
+                }
+
+                if (!valid) {
+                    FileOutputStream fos = new FileOutputStream(stampFile);
+                    fos.write(stamp.getBytes("UTF-8"));
+                    fos.close();
+                }
+            } finally {
+                try { lock.release(); } catch (Throwable ignored) {}
+                try { ch.close(); } catch (Throwable ignored) {}
+                try { raf.close(); } catch (Throwable ignored) {}
+            }
+
+            if (!secondaryZips.isEmpty()) {
+                installSecondaryDexes(context.getClassLoader(), optDir, secondaryZips);
+                Log.i(TAG, "Installed " + secondaryZips.size() + " secondary DEX archives on API " + Build.VERSION.SDK_INT);
+            }
+        } catch (Throwable t) {
+            Log.e(TAG, "MultiDex installation failed!", t);
+            throw new RuntimeException("MultiDexCompat failed: " + t.getMessage(), t);
+        }
+    }
+
+    private static void extractDexToStoredZip(ZipFile apkZip, ZipEntry ze, File outZip, byte[] buf) throws IOException {
+        File tmp = new File(outZip.getParentFile(), outZip.getName() + ".tmp." + android.os.Process.myPid());
+        long size = ze.getSize();
+        long crcVal = ze.getCrc();
+        // Streaming Pass 1 (only if ZipEntry lacks size or CRC32): uses 32 KB heap instead of 24+ MB!
+        if (size <= 0L || crcVal < 0L) {
+            CRC32 crc = new CRC32();
+            long total = 0L;
+            InputStream is1 = new BufferedInputStream(apkZip.getInputStream(ze), 32768);
+            try {
+                int r;
+                while ((r = is1.read(buf)) != -1) {
+                    crc.update(buf, 0, r);
+                    total += r;
+                }
+            } finally {
+                is1.close();
+            }
+            size = total;
+            crcVal = crc.getValue();
+        }
+
+        // Streaming Pass 2: stream straight from APK entry into STORED zip entry using the 32 KB buffer!
+        boolean ok = false;
+        try {
+            ZipOutputStream zos = new ZipOutputStream(new BufferedOutputStream(new FileOutputStream(tmp), 32768));
+            try {
+                ZipEntry entry = new ZipEntry("classes.dex");
+                entry.setMethod(ZipEntry.STORED);
+                entry.setSize(size);
+                entry.setCompressedSize(size);
+                entry.setCrc(crcVal);
+                zos.putNextEntry(entry);
+                InputStream is2 = new BufferedInputStream(apkZip.getInputStream(ze), 32768);
+                try {
+                    int r;
+                    while ((r = is2.read(buf)) != -1) {
+                        zos.write(buf, 0, r);
+                    }
+                } finally {
+                    is2.close();
+                }
+                zos.closeEntry();
+            } finally {
+                zos.close();
+            }
+            if (outZip.exists()) outZip.delete();
+            if (!tmp.renameTo(outZip)) {
+                throw new IOException("Failed to rename " + tmp + " -> " + outZip);
+            }
+            ok = true;
+        } finally {
+            if (!ok && tmp.exists()) {
+                tmp.delete();
+            }
+        }
+    }
+
+    private static void installSecondaryDexes(ClassLoader loader, File optDir, List<File> files) throws Exception {
+        Field pathListField = findField(loader, "pathList");
+        Object dexPathList = pathListField.get(loader);
+        ArrayList<IOException> suppressed = new ArrayList<IOException>();
+        Object[] extraElements;
+        try {
+            Method makeDexElements = findMethod(dexPathList, "makeDexElements", ArrayList.class, File.class, ArrayList.class);
+            extraElements = (Object[]) makeDexElements.invoke(dexPathList, new ArrayList<File>(files), optDir, suppressed);
+        } catch (NoSuchMethodException nsme) {
+            Method makeDexElements = findMethod(dexPathList, "makeDexElements", ArrayList.class, File.class);
+            extraElements = (Object[]) makeDexElements.invoke(dexPathList, new ArrayList<File>(files), optDir);
+        }
+        expandFieldArray(dexPathList, "dexElements", extraElements);
+        if (!suppressed.isEmpty()) {
+            for (IOException e : suppressed) Log.w(TAG, "Suppressed dex opt warning", e);
+        }
+    }
+
+    private static Field findField(Object instance, String name) throws NoSuchFieldException {
+        for (Class<?> clazz = instance.getClass(); clazz != null; clazz = clazz.getSuperclass()) {
+            try {
+                Field f = clazz.getDeclaredField(name);
+                f.setAccessible(true);
+                return f;
+            } catch (NoSuchFieldException ignored) {}
+        }
+        throw new NoSuchFieldException(name);
+    }
+
+    private static Method findMethod(Object instance, String name, Class<?>... params) throws NoSuchMethodException {
+        for (Class<?> clazz = instance.getClass(); clazz != null; clazz = clazz.getSuperclass()) {
+            try {
+                Method m = clazz.getDeclaredMethod(name, params);
+                m.setAccessible(true);
+                return m;
+            } catch (NoSuchMethodException ignored) {}
+        }
+        throw new NoSuchMethodException(name + Arrays.toString(params));
+    }
+
+    private static void expandFieldArray(Object instance, String fieldName, Object[] extra) throws Exception {
+        Field f = findField(instance, fieldName);
+        Object[] orig = (Object[]) f.get(instance);
+        Object[] combined = (Object[]) Array.newInstance(orig.getClass().getComponentType(), orig.length + extra.length);
+        System.arraycopy(orig, 0, combined, 0, orig.length);
+        System.arraycopy(extra, 0, combined, orig.length, extra.length);
+        f.set(instance, combined);
     }
 }
 """)

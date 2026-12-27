@@ -30,15 +30,15 @@ QUICK = "--quick" in sys.argv
 PROJ = r"."
 KK_PROJ = r"../chrome138-kk-port"
 ORIG_APK = (
-    r"./input_apks\com.android.chrome_138.0.7204.179-720417920_minAPI26_maxAPI28(armeabi-v7a)(nodpi)_apkmirror.com.apk"
+    r"input/chrome_138_armeabi-v7a.apk"
     if ABI == "armeabi-v7a"
-    else r"./input_apks\com.android.chrome_138.0.7204.180-720418026_minAPI26_maxAPI28(x86)(nodpi)_apkmirror.com.apk"
+    else r"input/chrome_138_x86.apk"
 )
 
-JAVA = r"ANDROID_ROOT\jdk\bin\java.exe"
-BT = r"ANDROID_HOME\build-tools\28.0.3"
-APKTOOL = r"~\.gemini\antigravity\scratch\chrome-gb-port\tools\apktool.jar"
-KEYSTORE = r"~\.gemini\antigravity\scratch\chrome-gb-port\debug_sha1.keystore"
+JAVA = r"java"
+BT = r"<ANDROID_SDK>/build-tools/28.0.3"
+APKTOOL = r"tools/apktool.jar"
+KEYSTORE = r"debug_sha1.keystore"
 
 KK_SMALI = os.path.join(KK_PROJ, "smali_orig_arm" if ABI == "armeabi-v7a" else "smali_orig")
 SMALI_ROOT = os.path.join(PROJ, "smali_ics_arm" if ABI == "armeabi-v7a" else "smali_ics")

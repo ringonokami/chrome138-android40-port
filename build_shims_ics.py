@@ -13,7 +13,7 @@ import subprocess
 
 PROJ = r"."
 ABI = "armeabi-v7a" if ("--arm" in sys.argv or "--abi=armeabi-v7a" in sys.argv) else "x86"
-NDK_ROOT = r"ANDROID_HOME\ndk\25.2.9519653\toolchains\llvm\prebuilt\windows-x86_64"
+NDK_ROOT = r"<ANDROID_NDK>/toolchains/llvm/prebuilt/<host>"
 NDK_BIN = os.path.join(NDK_ROOT, "bin")
 READELF = os.path.join(NDK_BIN, "llvm-readelf.exe")
 
@@ -505,13 +505,17 @@ int __FD_ISSET_chk(int fd, const fd_set *set, size_t set_size) {
 /* =========================================================================
  * 5. Inline-turned-exported Bionic functions (API 21+)
  * ========================================================================= */
-extern sighandler_t bsd_signal(int signum, sighandler_t handler);
 extern char *__progname;
 extern long lrand48(void);
 extern void srand48(long seedval);
 
 sighandler_t signal(int signum, sighandler_t handler) {
-    return bsd_signal(signum, handler);
+    struct sigaction sa, osa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = handler;
+    sa.sa_flags = SA_RESTART;
+    if (sigaction(signum, &sa, &osa) < 0) return SIG_ERR;
+    return osa.sa_handler;
 }
 
 int sigemptyset(sigset_t *set) {
@@ -1776,7 +1780,22 @@ static fn_eglCreatePbufferSurface g_real_CreatePbufferSurface = NULL;
 static fn_eglGetConfigAttrib g_real_GetConfigAttrib = NULL;
 static fn_eglGetError g_real_GetError = NULL;
 static int g_sdk_int = 0;
-static char *g_filtered_exts = NULL;
+static int g_gles_ver = 0;
+static char *g_filtered_client_exts = NULL;
+static char *g_filtered_dpy_exts = NULL;
+
+static int is_legacy_gles2(void) {
+    /* 0x20000 (131072) = GLES 2.0 (Adreno 200/220/225, Mali-400, SGX); 0x30000 (196608) = GLES 3.0+ */
+    return (g_gles_ver > 0 && g_gles_ver < 0x30000);
+}
+
+static int needs_legacy_egl_guards(void) {
+    return (g_sdk_int > 0 && g_sdk_int < 21) || is_legacy_gles2();
+}
+
+static int block_gles3(void) {
+    return (g_sdk_int > 0 && g_sdk_int < 19) || is_legacy_gles2();
+}
 
 #define MAX_PBUF_CACHE 16
 typedef struct {
@@ -1794,6 +1813,10 @@ static void ensure_real_egl(void) {
         char buf[32] = {0};
         if (__system_property_get("ro.build.version.sdk", buf) > 0) {
             g_sdk_int = atoi(buf);
+        }
+        buf[0] = '\0';
+        if (__system_property_get("ro.opengles.version", buf) > 0) {
+            g_gles_ver = atoi(buf);
         }
         /* Use soname first so Android 7.0+ (API 24+) linker namespaces allow loading public NDK libEGL/libGLESv2! */
         g_real_gles2 = dlopen("libGLESv2.so", RTLD_LAZY);
@@ -1872,14 +1895,14 @@ EGLContext eglCreateContext(EGLDisplay dpy, EGLConfig config, EGLContext share_c
             }
         }
     }
-    if (g_sdk_int > 0 && g_sdk_int < 18 && req_ver >= 3) {
+    if (block_gles3() && req_ver >= 3) {
         return EGL_NO_CONTEXT;
     }
     EGLContext ctx = g_real_CreateContext(dpy, config, share_context, attrib_list);
     if (!ctx) {
         __android_log_print(ANDROID_LOG_ERROR, "IcsEGL",
-            "eglCreateContext(api=%d, ver=%d, cfg=%p, share=%p) failed (err=0x%x)",
-            g_sdk_int, req_ver, config, share_context, g_real_GetError ? g_real_GetError() : 0);
+            "eglCreateContext(api=%d, gles=0x%x, ver=%d, cfg=%p, share=%p) failed (err=0x%x)",
+            g_sdk_int, g_gles_ver, req_ver, config, share_context, g_real_GetError ? g_real_GetError() : 0);
     }
     return ctx;
 }
@@ -1907,7 +1930,7 @@ EGLSurface eglCreateWindowSurface(EGLDisplay d, EGLConfig c, void *w, const EGLi
 EGLBoolean eglMakeCurrent(EGLDisplay dpy, EGLSurface draw, EGLSurface read, EGLContext ctx) {
     ensure_real_egl();
     if (!g_real_MakeCurrent) return EGL_FALSE;
-    if (g_sdk_int > 0 && g_sdk_int < 18 && ctx != EGL_NO_CONTEXT &&
+    if (needs_legacy_egl_guards() && ctx != EGL_NO_CONTEXT &&
         (draw == EGL_NO_SURFACE || read == EGL_NO_SURFACE)) {
         EGLSurface pb = get_fallback_pbuffer(dpy, ctx);
         if (pb != EGL_NO_SURFACE) {
@@ -1948,16 +1971,24 @@ const char *eglQueryString(EGLDisplay dpy, EGLint name) {
     ensure_real_egl();
     if (!g_real_QueryString) return NULL;
     const char *res = g_real_QueryString(dpy, name);
-    if (res && name == EGL_EXTENSIONS && g_sdk_int > 0 && g_sdk_int < 18) {
+    if (res && name == EGL_EXTENSIONS && needs_legacy_egl_guards()) {
         pthread_mutex_lock(&g_egl_lock);
-        if (!g_filtered_exts) {
+        char **slot = (dpy == NULL) ? &g_filtered_client_exts : &g_filtered_dpy_exts;
+        if (!*slot) {
             size_t len = strlen(res);
             char *copy = (char *)malloc(len + 1);
             if (copy) {
                 memcpy(copy, res, len + 1);
+                /* Strip extensions that break or corrupt rendering on legacy GLES 2.0 GPUs
+                 * (Mali-400 on Galaxy S3 / Galaxy J1 mini 5.1.1, Adreno 200/220/225 on ICS/JB)! */
                 strip_ext_token(copy, "EGL_KHR_surfaceless_context");
+                strip_ext_token(copy, "EGL_KHR_partial_update");
+                strip_ext_token(copy, "EGL_KHR_swap_buffers_with_damage");
+                strip_ext_token(copy, "EGL_EXT_swap_buffers_with_damage");
+                strip_ext_token(copy, "EGL_EXT_buffer_age");
+                strip_ext_token(copy, "EGL_ANDROID_front_buffer_auto_refresh");
                 /* Guard Android 4.0-4.2 drivers (e.g. ICS x86 emulator) that advertise
-                 * EGL_KHR_fence_sync without exporting eglCreateSyncKHR -> SIGSEGV at 0x0 (edx=0x30f9)! */
+                 * EGL_KHR_fence_sync without exporting eglCreateSyncKHR -> SIGSEGV at 0x0! */
                 int sync_ok = g_real_GetProcAddress &&
                     g_real_GetProcAddress("eglCreateSyncKHR") != NULL &&
                     g_real_GetProcAddress("eglDestroySyncKHR") != NULL &&
@@ -1967,10 +1998,10 @@ const char *eglQueryString(EGLDisplay dpy, EGLint name) {
                     strip_ext_token(copy, "EGL_KHR_wait_sync");
                     strip_ext_token(copy, "EGL_ANDROID_native_fence_sync");
                 }
-                g_filtered_exts = copy;
+                *slot = copy;
             }
         }
-        const char *out = g_filtered_exts ? g_filtered_exts : res;
+        const char *out = (*slot) ? *slot : res;
         pthread_mutex_unlock(&g_egl_lock);
         return out;
     }
@@ -1992,7 +2023,7 @@ void *eglGetProcAddress(const char *procname) {
         if (strcmp(procname, "eglMakeCurrent") == 0) return (void *)eglMakeCurrent;
         if (strcmp(procname, "eglQueryString") == 0) return (void *)eglQueryString;
         if (strcmp(procname, "eglChooseConfig") == 0) return (void *)eglChooseConfig;
-        if (g_sdk_int > 0 && g_sdk_int < 18 && procname[0] == 'g' && procname[1] == 'l') {
+        if (block_gles3() && procname[0] == 'g' && procname[1] == 'l') {
             void *sym = g_real_gles2 ? dlsym(g_real_gles2, procname) : NULL;
             if (!sym) sym = dlsym(RTLD_DEFAULT, procname);
             if (sym) return sym;
@@ -2027,8 +2058,8 @@ EGLBoolean eglChooseConfig(EGLDisplay d, const EGLint *al, EGLConfig *cfgs, EGLi
     ensure_real_egl();
     if (!g_real_ChooseConfig) return EGL_FALSE;
     EGLBoolean ok = g_real_ChooseConfig(d, al, cfgs, sz, num);
-    if (g_sdk_int > 0 && g_sdk_int < 18 && (!ok || (num && *num == 0))) {
-        static const EGLint kFallback[] = {
+    if (needs_legacy_egl_guards() && (!ok || (num && *num == 0))) {
+        static const EGLint kFallback8888[] = {
             0x3040, 0x0004, /* EGL_RENDERABLE_TYPE = EGL_OPENGL_ES2_BIT */
             0x3033, 0x0004, /* EGL_SURFACE_TYPE = EGL_WINDOW_BIT */
             0x3024, 8,      /* EGL_RED_SIZE */
@@ -2037,7 +2068,19 @@ EGLBoolean eglChooseConfig(EGLDisplay d, const EGLint *al, EGLConfig *cfgs, EGLi
             0x3021, 8,      /* EGL_ALPHA_SIZE */
             EGL_NONE
         };
-        ok = g_real_ChooseConfig(d, kFallback, cfgs, sz, num);
+        ok = g_real_ChooseConfig(d, kFallback8888, cfgs, sz, num);
+        if (!ok || (num && *num == 0)) {
+            /* Secondary RGB565 fallback for ancient Adreno 200 / PowerVR SGX ICS drivers */
+            static const EGLint kFallback565[] = {
+                0x3040, 0x0004, /* EGL_RENDERABLE_TYPE = EGL_OPENGL_ES2_BIT */
+                0x3033, 0x0004, /* EGL_SURFACE_TYPE = EGL_WINDOW_BIT */
+                0x3024, 5,      /* EGL_RED_SIZE */
+                0x3023, 6,      /* EGL_GREEN_SIZE */
+                0x3022, 5,      /* EGL_BLUE_SIZE */
+                EGL_NONE
+            };
+            ok = g_real_ChooseConfig(d, kFallback565, cfgs, sz, num);
+        }
     }
     return ok;
 }
@@ -2135,7 +2178,7 @@ def main():
                             ["libc.so", "libdl.so", "liblog.so", "libEGL.so"])
     # Extract real libelements.so and patch DT_NEEDED libandroid.so -> libaaudio.so (which pulls in libandroid.so + all ICS shims!)
     import zipfile
-    orig_apk = r"./input_apks\com.android.chrome_138.0.7204.179-720417920_minAPI26_maxAPI28(armeabi-v7a)(nodpi)_apkmirror.com.apk" if ABI == "armeabi-v7a" else r"./input_apks\com.android.chrome_138.0.7204.180-720418026_minAPI26_maxAPI28(x86)(nodpi)_apkmirror.com.apk"
+    orig_apk = r"input/chrome_138_armeabi-v7a.apk" if ABI == "armeabi-v7a" else r"input/chrome_138_x86.apk"
     with zipfile.ZipFile(orig_apk, "r") as z:
         el_b = z.read(f"lib/{ABI}/libelements.so")
         el_b = el_b.replace(b"libandroid.so\x00", b"libaaudio.so\x00\x00", 1)
