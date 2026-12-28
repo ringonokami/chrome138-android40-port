@@ -84,10 +84,12 @@ extern int pthread_cond_timedwait_monotonic_np(pthread_cond_t *cond,
                                                pthread_mutex_t *mutex,
                                                const struct timespec *abstime);
 
+typedef int (*fn_condattr_setclock)(pthread_condattr_t *, clockid_t);
 typedef int (*fn_cond_init)(pthread_cond_t *, const pthread_condattr_t *);
 typedef int (*fn_cond_destroy)(pthread_cond_t *);
 typedef int (*fn_cond_timedwait)(pthread_cond_t *, pthread_mutex_t *, const struct timespec *);
 
+static fn_condattr_setclock real_condattr_setclock = NULL;
 static fn_cond_init real_cond_init = NULL;
 static fn_cond_destroy real_cond_destroy = NULL;
 static fn_cond_timedwait real_cond_timedwait = NULL;
@@ -100,9 +102,15 @@ static void *g_mono_conds[MONO_TABLE_SIZE];
 static size_t g_mono_count = 0;
 static const long ATTR_MONOTONIC_FLAG = 0x10000;
 
+int pthread_condattr_setclock(pthread_condattr_t *attr, clockid_t clock_id);
+
 static void init_real_cond_fns(void) {
     void *libc = dlopen("libc.so", RTLD_NOW);
     if (libc) {
+        fn_condattr_setclock fn = (fn_condattr_setclock)dlsym(libc, "pthread_condattr_setclock");
+        if (fn && (void *)fn != (void *)&pthread_condattr_setclock) {
+            real_condattr_setclock = fn;
+        }
         real_cond_init = (fn_cond_init)dlsym(libc, "pthread_cond_init");
         real_cond_destroy = (fn_cond_destroy)dlsym(libc, "pthread_cond_destroy");
         real_cond_timedwait = (fn_cond_timedwait)dlsym(libc, "pthread_cond_timedwait");
@@ -188,6 +196,10 @@ static int mono_cond_has(void *c) {
 }
 
 int pthread_condattr_setclock(pthread_condattr_t *attr, clockid_t clock_id) {
+    ensure_real_cond_fns();
+    if (real_condattr_setclock) {
+        return real_condattr_setclock(attr, clock_id);
+    }
     if (!attr) return EINVAL;
     if (clock_id == CLOCK_MONOTONIC) {
         *attr = (pthread_condattr_t)(((long)(*attr)) | ATTR_MONOTONIC_FLAG);
@@ -202,6 +214,9 @@ int pthread_condattr_setclock(pthread_condattr_t *attr, clockid_t clock_id) {
 
 int pthread_cond_init(pthread_cond_t *cond, const pthread_condattr_t *attr) {
     ensure_real_cond_fns();
+    if (real_condattr_setclock) {
+        return real_cond_init ? real_cond_init(cond, attr) : 0;
+    }
     if (attr && (((long)(*attr)) & ATTR_MONOTONIC_FLAG)) {
         pthread_condattr_t clean = (pthread_condattr_t)(((long)(*attr)) & ~ATTR_MONOTONIC_FLAG);
         int r = real_cond_init ? real_cond_init(cond, &clean) : 0;
@@ -214,6 +229,9 @@ int pthread_cond_init(pthread_cond_t *cond, const pthread_condattr_t *attr) {
 
 int pthread_cond_destroy(pthread_cond_t *cond) {
     ensure_real_cond_fns();
+    if (real_condattr_setclock) {
+        return real_cond_destroy ? real_cond_destroy(cond) : 0;
+    }
     mono_cond_del((void*)cond);
     return real_cond_destroy ? real_cond_destroy(cond) : 0;
 }
@@ -221,6 +239,9 @@ int pthread_cond_destroy(pthread_cond_t *cond) {
 int pthread_cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *mutex,
                            const struct timespec *abstime) {
     ensure_real_cond_fns();
+    if (real_condattr_setclock) {
+        return real_cond_timedwait ? real_cond_timedwait(cond, mutex, abstime) : EINVAL;
+    }
     if (mono_cond_has((void*)cond)) {
         return pthread_cond_timedwait_monotonic_np(cond, mutex, abstime);
     }
@@ -232,6 +253,9 @@ int pthread_cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *mutex,
 #include <ucontext.h>
 #include <sys/mman.h>
 
+typedef int (*real_sigaction_fn)(int, const struct sigaction *, struct sigaction *);
+static real_sigaction_fn g_real_sigaction = NULL;
+static volatile int g_sse_guard_active = 0;
 static struct sigaction g_prev_segv_sa;
 
 static void ics_x86_sse_align_handler(int sig, siginfo_t *si, void *uctx) {
@@ -281,14 +305,18 @@ static void ics_x86_sse_align_handler(int sig, siginfo_t *si, void *uctx) {
     } else if (g_prev_segv_sa.sa_handler != SIG_DFL && g_prev_segv_sa.sa_handler != SIG_IGN) {
         g_prev_segv_sa.sa_handler(sig);
     } else {
-        signal(SIGSEGV, SIG_DFL);
+        g_sse_guard_active = 0;
+        struct sigaction dfl;
+        memset(&dfl, 0, sizeof(dfl));
+        dfl.sa_handler = SIG_DFL;
+        if (g_real_sigaction) {
+            g_real_sigaction(SIGSEGV, &dfl, NULL);
+        } else {
+            signal(SIGSEGV, SIG_DFL);
+        }
         raise(SIGSEGV);
     }
 }
-
-typedef int (*real_sigaction_fn)(int, const struct sigaction *, struct sigaction *);
-static real_sigaction_fn g_real_sigaction = NULL;
-static volatile int g_sse_guard_active = 0;
 
 typedef int (*real_pthread_create_fn)(pthread_t *, const pthread_attr_t *, void *(*)(void *), void *);
 static real_pthread_create_fn g_real_pthread_create = NULL;
@@ -537,7 +565,8 @@ int sigaddset(sigset_t *set, int signum) {
         return -1;
     }
     unsigned long *p = (unsigned long *)set;
-    *p |= (1UL << bit);
+    const int bpw = (int)(8 * sizeof(unsigned long));
+    p[bit / bpw] |= (1UL << (bit % bpw));
     return 0;
 }
 
@@ -548,7 +577,8 @@ int sigismember(const sigset_t *set, int signum) {
         return -1;
     }
     const unsigned long *p = (const unsigned long *)set;
-    return ((*p) & (1UL << bit)) != 0;
+    const int bpw = (int)(8 * sizeof(unsigned long));
+    return (p[bit / bpw] & (1UL << (bit % bpw))) != 0;
 }
 
 double atof(const char *nptr) {
@@ -1091,7 +1121,8 @@ void Java_j_00024_media_IcsMediaConfig_nativeApplyCodecToggle(void *env, void *c
     (void)env; (void)cls;
     if (g_codec_toggle_done) return;
     g_codec_toggle_done = 1;
-    if (access("/data/data/com.androidics.chrome/files/ics_vp9_av1_on", F_OK) != 0) return;
+    /* Caller IcsMediaConfig.onNativeLibraryLoaded() already checks getFilesDir()/ics_vp9_av1_on
+     * (works across primary, secondary users /data/user/<id>/..., and work profiles). */
     FILE *fp = fopen("/proc/self/maps", "r");
     if (!fp) return;
     char line[512];
@@ -1557,7 +1588,15 @@ static SLresult eng_CreateRecorder(SLEngineItf s, SLObjectItf *d, SLDataSource *
 static SLresult eng_CreateMidi(SLEngineItf s, SLObjectItf *d, SLDataSource *a, SLDataSource *b, SLDataSink *c, SLDataSink *v, SLDataSink *l, SLuint32 n, const SLInterfaceID *i, const SLboolean *r) { return (*((EngineItfProxy *)s)->real_eng)->CreateMidiPlayer(((EngineItfProxy *)s)->real_eng, d, a, b, c, v, l, n, i, r); }
 static SLresult eng_CreateListener(SLEngineItf s, SLObjectItf *d, SLuint32 n, const SLInterfaceID *i, const SLboolean *r) { return (*((EngineItfProxy *)s)->real_eng)->CreateListener(((EngineItfProxy *)s)->real_eng, d, n, i, r); }
 static SLresult eng_Create3D(SLEngineItf s, SLObjectItf *d, SLuint32 n, const SLInterfaceID *i, const SLboolean *r) { return (*((EngineItfProxy *)s)->real_eng)->Create3DGroup(((EngineItfProxy *)s)->real_eng, d, n, i, r); }
-static SLresult eng_CreateOutputMix(SLEngineItf s, SLObjectItf *d, SLuint32 n, const SLInterfaceID *i, const SLboolean *r) { return (*((EngineItfProxy *)s)->real_eng)->CreateOutputMix(((EngineItfProxy *)s)->real_eng, d, n, i, r); }
+static SLresult eng_CreateOutputMix(SLEngineItf s, SLObjectItf *d, SLuint32 n, const SLInterfaceID *i, const SLboolean *r) {
+    SLInterfaceID realIds[16];
+    const SLInterfaceID *useIds = i;
+    if (i && n > 0 && n <= 16) {
+        for (SLuint32 k = 0; k < n; k++) realIds[k] = translate_iid(i[k]);
+        useIds = realIds;
+    }
+    return (*((EngineItfProxy *)s)->real_eng)->CreateOutputMix(((EngineItfProxy *)s)->real_eng, d, n, useIds, r);
+}
 static SLresult eng_CreateMeta(SLEngineItf s, SLObjectItf *d, SLDataSource *src, SLuint32 n, const SLInterfaceID *i, const SLboolean *r) { return (*((EngineItfProxy *)s)->real_eng)->CreateMetadataExtractor(((EngineItfProxy *)s)->real_eng, d, src, n, i, r); }
 static SLresult eng_CreateExt(SLEngineItf s, SLObjectItf *d, void *p, SLuint32 id, SLuint32 n, const SLInterfaceID *i, const SLboolean *r) { return (*((EngineItfProxy *)s)->real_eng)->CreateExtensionObject(((EngineItfProxy *)s)->real_eng, d, p, id, n, i, r); }
 static SLresult eng_QueryNumIf(SLEngineItf s, SLuint32 id, SLuint32 *n) { return (*((EngineItfProxy *)s)->real_eng)->QueryNumSupportedInterfaces(((EngineItfProxy *)s)->real_eng, id, n); }
@@ -1613,7 +1652,7 @@ static SLresult eng_CreateAudioPlayer(SLEngineItf self, SLObjectItf *pPlayer,
         if (!pp) { (*real_player)->Destroy(real_player); return SL_RESULT_MEMORY_FAILURE; }
         pp->vtable = &kPlayerObjVtable;
         pp->real_obj = real_player;
-        pp->is_float = (ex->representation == SL_ANDROID_PCM_REPRESENTATION_FLOAT || ex->bitsPerSample == 32);
+        pp->is_float = (ex->representation == SL_ANDROID_PCM_REPRESENTATION_FLOAT);
         *pPlayer = (SLObjectItf)&pp->vtable;
         return SL_RESULT_SUCCESS;
     }
@@ -1816,7 +1855,7 @@ static void ensure_real_egl(void) {
         }
         buf[0] = '\0';
         if (__system_property_get("ro.opengles.version", buf) > 0) {
-            g_gles_ver = atoi(buf);
+            g_gles_ver = (int)strtol(buf, NULL, 0);
         }
         /* Use soname first so Android 7.0+ (API 24+) linker namespaces allow loading public NDK libEGL/libGLESv2! */
         g_real_gles2 = dlopen("libGLESv2.so", RTLD_LAZY);
@@ -1888,10 +1927,13 @@ EGLContext eglCreateContext(EGLDisplay dpy, EGLConfig config, EGLContext share_c
     ensure_real_egl();
     if (!g_real_CreateContext) return EGL_NO_CONTEXT;
     int req_ver = 1;
+    int extra_attrs = 0;
     if (attrib_list) {
         for (int i = 0; attrib_list[i] != EGL_NONE; i += 2) {
             if (attrib_list[i] == EGL_CONTEXT_CLIENT_VERSION) {
                 req_ver = attrib_list[i + 1];
+            } else {
+                extra_attrs = 1;
             }
         }
     }
@@ -1899,6 +1941,10 @@ EGLContext eglCreateContext(EGLDisplay dpy, EGLConfig config, EGLContext share_c
         return EGL_NO_CONTEXT;
     }
     EGLContext ctx = g_real_CreateContext(dpy, config, share_context, attrib_list);
+    if (!ctx && extra_attrs && needs_legacy_egl_guards()) {
+        EGLint min_attr[3] = { EGL_CONTEXT_CLIENT_VERSION, req_ver > 0 ? req_ver : 2, EGL_NONE };
+        ctx = g_real_CreateContext(dpy, config, share_context, min_attr);
+    }
     if (!ctx) {
         __android_log_print(ANDROID_LOG_ERROR, "IcsEGL",
             "eglCreateContext(api=%d, gles=0x%x, ver=%d, cfg=%p, share=%p) failed (err=0x%x)",
@@ -1911,6 +1957,10 @@ EGLSurface eglCreateWindowSurface(EGLDisplay d, EGLConfig c, void *w, const EGLi
     ensure_real_egl();
     if (!g_real_CreateWindowSurface) return NULL;
     EGLSurface s = g_real_CreateWindowSurface(d, c, w, al);
+    if (!s && al != NULL) {
+        /* Legacy/vendor EGL drivers may reject EGL_GL_COLORSPACE_KHR / EGL_RECORDABLE_ANDROID with EGL_BAD_ATTRIBUTE */
+        s = g_real_CreateWindowSurface(d, c, w, NULL);
+    }
     if (!s) {
         EGLint cid = -1, r = -1, g = -1, b = -1, a = -1;
         if (g_real_GetConfigAttrib && c) {
@@ -2179,7 +2229,7 @@ def main():
                             ["libc.so", "libdl.so", "liblog.so", "libEGL.so"])
     # Extract real libelements.so and patch DT_NEEDED libandroid.so -> libaaudio.so (which pulls in libandroid.so + all ICS shims!)
     import zipfile
-    orig_apk = r"input/chrome_138_armeabi-v7a.apk" if ABI == "armeabi-v7a" else r"input/chrome_138_x86.apk"
+    orig_apk = r"input\com.android.chrome_138.0.7204.179-720417920_minAPI26_maxAPI28(armeabi-v7a)(nodpi)_apkmirror.com.apk" if ABI == "armeabi-v7a" else r"input\com.android.chrome_138.0.7204.180-720418026_minAPI26_maxAPI28(x86)(nodpi)_apkmirror.com.apk"
     with zipfile.ZipFile(orig_apk, "r") as z:
         el_b = z.read(f"lib/{ABI}/libelements.so")
         el_b = el_b.replace(b"libandroid.so\x00", b"libaaudio.so\x00\x00", 1)

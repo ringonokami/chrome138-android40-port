@@ -16,7 +16,7 @@ import zipfile
 
 PROJ = r"."
 KK_PROJ = r"../chrome138-kk-port"
-M_J8_SRC = r"../chrome138-m-port/j8compat_src"
+M_J8_SRC = r"../chrome138-m-port\j8compat_src"
 SRC_DIR = os.path.join(PROJ, "icscompat_src")
 CLS_DIR = os.path.join(PROJ, "icscompat_cls")
 SMALI_DIR = os.path.join(PROJ, "icscompat_smali")
@@ -102,8 +102,8 @@ for dp, _, fns in os.walk(SRC_DIR):
         # Fix specific API 16-19 method calls inside AndroidMCompat.java
         if fn == "AndroidMCompat.java":
             nt = nt.replace("v.requestFitSystemWindows();", "{}")
-            nt = nt.replace("km.isKeyguardSecure()", "false")
-            nt = nt.replace("b.addAction(a.icon, a.title, a.actionIntent);", "{}")
+            nt = nt.replace("km.isKeyguardSecure()", "j$.AndroidIcsCompat.isKeyguardSecure(km)")
+            nt = nt.replace("b.addAction(a.icon, a.title, a.actionIntent);", "j$.AndroidIcsCompat.addAction(b, a.icon, a.title, a.actionIntent);")
             nt = nt.replace("b.setExtras(extras);", "{}")
             nt = nt.replace("cfg.setLocale(locales.get(0));", "cfg.locale = locales.get(0);")
             nt = nt.replace("tv.setTextLocale(locales.get(0));", "{}")
@@ -142,8 +142,8 @@ for dp, _, fns in os.walk(SRC_DIR):
             )
             assert 'if ("display".equals(name))' in nt, "AndroidMCompat getSystemService(String) patch failed!"
             nt = nt.replace("tv.getCompoundDrawablesRelative()", "tv.getCompoundDrawables()")
-            nt = nt.replace("d.getRealMetrics(dm);", "d.getMetrics(dm);")
-            nt = nt.replace("d.getRealSize(p);", "d.getSize(p);")
+            nt = nt.replace("d.getRealMetrics(dm);", "j$.AndroidIcsCompat.getRealMetrics(d, dm);")
+            nt = nt.replace("d.getRealSize(p);", "j$.AndroidIcsCompat.getRealSize(d, p);")
             nt = nt.replace("Integer.compare(", "j$.AndroidIcsCompat.intCompare(")
             nt = nt.replace("Long.compare(", "j$.AndroidIcsCompat.longCompare(")
             nt = nt.replace("Boolean.compare(", "j$.AndroidIcsCompat.boolCompare(")
@@ -426,6 +426,366 @@ for dp, _, fns in os.walk(SRC_DIR):
                 1,
             )
             assert "stat_sys_download_done" in nt and "if (length <= 0L) length = 1L;" in nt, "AndroidMCompat download/notif fixes failed!"
+            # Fix Resources.Theme.getResources(): never return Resources.getSystem() for app themes!
+            nt = nt.replace(
+                "    public static Resources getResources(Resources.Theme theme) { return Resources.getSystem(); }",
+                "    private static volatile java.lang.reflect.Method sThemeGetRes;\n"
+                "    private static volatile java.lang.reflect.Field sThemeOuterRes;\n"
+                "    private static volatile boolean sThemeResInit;\n"
+                "    public static Resources getResources(Resources.Theme theme) {\n"
+                "        if (theme != null) {\n"
+                "            if (!sThemeResInit) {\n"
+                "                if (Build.VERSION.SDK_INT >= 23) {\n"
+                "                    try { sThemeGetRes = Resources.Theme.class.getMethod(\"getResources\"); } catch (Throwable ignored) {}\n"
+                "                }\n"
+                "                if (sThemeGetRes == null) {\n"
+                "                    try {\n"
+                "                        java.lang.reflect.Field f = Resources.Theme.class.getDeclaredField(\"this$0\");\n"
+                "                        f.setAccessible(true);\n"
+                "                        sThemeOuterRes = f;\n"
+                "                    } catch (Throwable ignored) {\n"
+                "                        for (java.lang.reflect.Field f : Resources.Theme.class.getDeclaredFields()) {\n"
+                "                            if (Resources.class.isAssignableFrom(f.getType())) {\n"
+                "                                try { f.setAccessible(true); sThemeOuterRes = f; break; } catch (Throwable ignored2) {}\n"
+                "                            }\n"
+                "                        }\n"
+                "                    }\n"
+                "                }\n"
+                "                sThemeResInit = true;\n"
+                "            }\n"
+                "            try {\n"
+                "                if (sThemeGetRes != null) {\n"
+                "                    Resources r = (Resources) sThemeGetRes.invoke(theme);\n"
+                "                    if (r != null) return r;\n"
+                "                } else if (sThemeOuterRes != null) {\n"
+                "                    Resources r = (Resources) sThemeOuterRes.get(theme);\n"
+                "                    if (r != null) return r;\n"
+                "                }\n"
+                "            } catch (Throwable ignored) {}\n"
+                "        }\n"
+                "        Context app = j$.media.IcsMediaConfig.getAppContext();\n"
+                "        if (app != null && app.getResources() != null) return app.getResources();\n"
+                "        return Resources.getSystem();\n"
+                "    }",
+                1,
+            )
+            # Delegate shouldShowRequestPermissionRationale on API 23+
+            nt = nt.replace(
+                "    public static boolean shouldShowRequestPermissionRationale(Activity a, String perm) { return false; }",
+                "    private static volatile java.lang.reflect.Method sShowPermRat;\n"
+                "    private static volatile boolean sShowPermRatInit;\n"
+                "    public static boolean shouldShowRequestPermissionRationale(Activity a, String perm) {\n"
+                "        if (a != null && perm != null && Build.VERSION.SDK_INT >= 23) {\n"
+                "            if (!sShowPermRatInit) {\n"
+                "                try { sShowPermRat = Activity.class.getMethod(\"shouldShowRequestPermissionRationale\", String.class); } catch (Throwable ignored) {}\n"
+                "                sShowPermRatInit = true;\n"
+                "            }\n"
+                "            if (sShowPermRat != null) {\n"
+                "                try { return Boolean.TRUE.equals(sShowPermRat.invoke(a, perm)); } catch (Throwable ignored) {}\n"
+                "            }\n"
+                "        }\n"
+                "        return false;\n"
+                "    }",
+                1,
+            )
+            # Delegate Window status/nav bar colors & CompoundButton tint on API 21+
+            nt = nt.replace(
+                "    public static int getStatusBarColor(Window w) { return 0xff000000; }\n"
+                "    public static int getNavigationBarColor(Window w) { return 0xff000000; }\n"
+                "    public static void setStatusBarColor(Window w, int color) {}\n"
+                "    public static void setNavigationBarColor(Window w, int color) {}",
+                "    private static volatile boolean sBarColorInit;\n"
+                "    private static java.lang.reflect.Method sGetSbColor, sGetNbColor, sSetSbColor, sSetNbColor;\n"
+                "    private static void initBarColorReflect() {\n"
+                "        if (sBarColorInit) return;\n"
+                "        if (Build.VERSION.SDK_INT >= 21) {\n"
+                "            try { sGetSbColor = Window.class.getMethod(\"getStatusBarColor\"); } catch (Throwable ignored) {}\n"
+                "            try { sGetNbColor = Window.class.getMethod(\"getNavigationBarColor\"); } catch (Throwable ignored) {}\n"
+                "            try { sSetSbColor = Window.class.getMethod(\"setStatusBarColor\", int.class); } catch (Throwable ignored) {}\n"
+                "            try { sSetNbColor = Window.class.getMethod(\"setNavigationBarColor\", int.class); } catch (Throwable ignored) {}\n"
+                "        }\n"
+                "        sBarColorInit = true;\n"
+                "    }\n"
+                "    public static int getStatusBarColor(Window w) {\n"
+                "        if (w != null && Build.VERSION.SDK_INT >= 21) {\n"
+                "            initBarColorReflect();\n"
+                "            if (sGetSbColor != null) try { return ((Integer) sGetSbColor.invoke(w)).intValue(); } catch (Throwable ignored) {}\n"
+                "        }\n"
+                "        return 0xff000000;\n"
+                "    }\n"
+                "    public static int getNavigationBarColor(Window w) {\n"
+                "        if (w != null && Build.VERSION.SDK_INT >= 21) {\n"
+                "            initBarColorReflect();\n"
+                "            if (sGetNbColor != null) try { return ((Integer) sGetNbColor.invoke(w)).intValue(); } catch (Throwable ignored) {}\n"
+                "        }\n"
+                "        return 0xff000000;\n"
+                "    }\n"
+                "    public static void setStatusBarColor(Window w, int color) {\n"
+                "        if (w != null && Build.VERSION.SDK_INT >= 21) {\n"
+                "            initBarColorReflect();\n"
+                "            if (sSetSbColor != null) try { sSetSbColor.invoke(w, Integer.valueOf(color)); } catch (Throwable ignored) {}\n"
+                "        }\n"
+                "    }\n"
+                "    public static void setNavigationBarColor(Window w, int color) {\n"
+                "        if (w != null && Build.VERSION.SDK_INT >= 21) {\n"
+                "            initBarColorReflect();\n"
+                "            if (sSetNbColor != null) try { sSetNbColor.invoke(w, Integer.valueOf(color)); } catch (Throwable ignored) {}\n"
+                "        }\n"
+                "    }",
+                1,
+            )
+            nt = nt.replace(
+                "    public static void setButtonTintList(CompoundButton cb, ColorStateList c) {}",
+                "    private static volatile boolean sBtnTintInit;\n"
+                "    private static java.lang.reflect.Method sSetBtnTint;\n"
+                "    public static void setButtonTintList(CompoundButton cb, ColorStateList c) {\n"
+                "        if (cb != null && Build.VERSION.SDK_INT >= 21) {\n"
+                "            if (!sBtnTintInit) {\n"
+                "                try { sSetBtnTint = CompoundButton.class.getMethod(\"setButtonTintList\", ColorStateList.class); } catch (Throwable ignored) {}\n"
+                "                sBtnTintInit = true;\n"
+                "            }\n"
+                "            if (sSetBtnTint != null) try { sSetBtnTint.invoke(cb, c); } catch (Throwable ignored) {}\n"
+                "        }\n"
+                "    }",
+                1,
+            )
+            # Live CONNECTIVITY_ACTION BroadcastReceiver for NetworkCallback (fixes offline->online & Wi-Fi<->4G transitions!)
+            nt = nt.replace(
+                "    public static Network getActiveNetwork(ConnectivityManager cm) {\n"
+                "        if (cm == null) return null;\n"
+                "        NetworkInfo ni = cm.getActiveNetworkInfo();\n"
+                "        return (ni != null && ni.isConnected()) ? new Network(100) : null;\n"
+                "    }\n"
+                "    public static Network[] getAllNetworks(ConnectivityManager cm) {\n"
+                "        Network n = getActiveNetwork(cm);\n"
+                "        return n != null ? new Network[] { n } : new Network[0];\n"
+                "    }\n"
+                "    public static NetworkInfo getNetworkInfo(ConnectivityManager cm, Network n) {\n"
+                "        return cm != null ? cm.getActiveNetworkInfo() : null;\n"
+                "    }\n"
+                "    public static NetworkCapabilities getNetworkCapabilities(ConnectivityManager cm, Network n) {\n"
+                "        NetworkInfo ni = cm != null ? cm.getActiveNetworkInfo() : null;\n"
+                "        return new NetworkCapabilities(ni == null || ni.getType() == ConnectivityManager.TYPE_WIFI);\n"
+                "    }",
+                "    private static NetworkInfo safeGetActiveNetworkInfo(ConnectivityManager cm) {\n"
+                "        if (cm == null) return null;\n"
+                "        try { return cm.getActiveNetworkInfo(); } catch (Throwable t) { return null; }\n"
+                "    }\n"
+                "    public static Network getActiveNetwork(ConnectivityManager cm) {\n"
+                "        NetworkInfo ni = safeGetActiveNetworkInfo(cm);\n"
+                "        return (ni != null && ni.isConnected()) ? new Network(100 + Math.max(0, ni.getType())) : null;\n"
+                "    }\n"
+                "    public static Network[] getAllNetworks(ConnectivityManager cm) {\n"
+                "        Network n = getActiveNetwork(cm);\n"
+                "        return n != null ? new Network[] { n } : new Network[0];\n"
+                "    }\n"
+                "    public static NetworkInfo getNetworkInfo(ConnectivityManager cm, Network n) {\n"
+                "        return safeGetActiveNetworkInfo(cm);\n"
+                "    }\n"
+                "    public static NetworkCapabilities getNetworkCapabilities(ConnectivityManager cm, Network n) {\n"
+                "        NetworkInfo ni = safeGetActiveNetworkInfo(cm);\n"
+                "        return new NetworkCapabilities(ni == null || ni.getType() == ConnectivityManager.TYPE_WIFI);\n"
+                "    }",
+                1,
+            )
+            nt = nt.replace(
+                "    private static void notifyNetworkAvailable(final ConnectivityManager cm, final ConnectivityCallbacks.NetworkCallback cb, Handler h) {\n"
+                "        if (cm == null || cb == null) return;\n"
+                "        final Network net = getActiveNetwork(cm);\n"
+                "        if (net == null) return;\n"
+                "        final NetworkCapabilities caps = getNetworkCapabilities(cm, net);\n"
+                "        Runnable r = new Runnable() {\n"
+                "            @Override public void run() {\n"
+                "                try {\n"
+                "                    cb.onAvailable(net);\n"
+                "                    cb.onCapabilitiesChanged(net, caps);\n"
+                "                } catch (Throwable ignored) {}\n"
+                "            }\n"
+                "        };\n"
+                "        if (h != null) h.post(r);\n"
+                "        else new Handler(android.os.Looper.getMainLooper()).post(r);\n"
+                "    }\n"
+                "    public static void registerNetworkCallback(ConnectivityManager cm, NetworkRequest req, ConnectivityCallbacks.NetworkCallback cb) {\n"
+                "        notifyNetworkAvailable(cm, cb, null);\n"
+                "    }\n"
+                "    public static void registerNetworkCallback(ConnectivityManager cm, NetworkRequest req, ConnectivityCallbacks.NetworkCallback cb, Handler h) {\n"
+                "        notifyNetworkAvailable(cm, cb, h);\n"
+                "    }\n"
+                "    public static void registerDefaultNetworkCallback(ConnectivityManager cm, ConnectivityCallbacks.NetworkCallback cb) {\n"
+                "        notifyNetworkAvailable(cm, cb, null);\n"
+                "    }\n"
+                "    public static void registerDefaultNetworkCallback(ConnectivityManager cm, ConnectivityCallbacks.NetworkCallback cb, Handler h) {\n"
+                "        notifyNetworkAvailable(cm, cb, h);\n"
+                "    }\n"
+                "    public static void unregisterNetworkCallback(ConnectivityManager cm, ConnectivityCallbacks.NetworkCallback cb) {}",
+                "    private static final java.util.Map<ConnectivityCallbacks.NetworkCallback, BroadcastReceiver> sNetReceivers =\n"
+                "        new java.util.HashMap<ConnectivityCallbacks.NetworkCallback, BroadcastReceiver>();\n"
+                "    private static void registerNetworkCallbackImpl(final ConnectivityManager cm, final ConnectivityCallbacks.NetworkCallback cb, final Handler h) {\n"
+                "        if (cm == null || cb == null) return;\n"
+                "        final Handler targetH = (h != null) ? h : new Handler(android.os.Looper.getMainLooper());\n"
+                "        final Network[] lastNet = new Network[] { getActiveNetwork(cm) };\n"
+                "        if (lastNet[0] != null) {\n"
+                "            final Network initNet = lastNet[0];\n"
+                "            final NetworkCapabilities initCaps = getNetworkCapabilities(cm, initNet);\n"
+                "            targetH.post(new Runnable() {\n"
+                "                @Override public void run() {\n"
+                "                    try {\n"
+                "                        cb.onAvailable(initNet);\n"
+                "                        cb.onCapabilitiesChanged(initNet, initCaps);\n"
+                "                    } catch (Throwable ignored) {}\n"
+                "                }\n"
+                "            });\n"
+                "        }\n"
+                "        Context app = j$.media.IcsMediaConfig.getAppContext();\n"
+                "        if (app == null) return;\n"
+                "        synchronized (sNetReceivers) {\n"
+                "            BroadcastReceiver prev = sNetReceivers.remove(cb);\n"
+                "            if (prev != null) try { app.unregisterReceiver(prev); } catch (Throwable ignored) {}\n"
+                "            BroadcastReceiver br = new BroadcastReceiver() {\n"
+                "                @Override public void onReceive(Context c, Intent intent) {\n"
+                "                    final Network cur = getActiveNetwork(cm);\n"
+                "                    final Network old = lastNet[0];\n"
+                "                    lastNet[0] = cur;\n"
+                "                    final NetworkCapabilities caps = (cur != null) ? getNetworkCapabilities(cm, cur) : null;\n"
+                "                    targetH.post(new Runnable() {\n"
+                "                        @Override public void run() {\n"
+                "                            try {\n"
+                "                                if (old != null && (cur == null || !old.equals(cur))) {\n"
+                "                                    cb.onLost(old);\n"
+                "                                }\n"
+                "                                if (cur != null) {\n"
+                "                                    if (old == null || !old.equals(cur)) cb.onAvailable(cur);\n"
+                "                                    cb.onCapabilitiesChanged(cur, caps);\n"
+                "                                }\n"
+                "                            } catch (Throwable ignored) {}\n"
+                "                        }\n"
+                "                    });\n"
+                "                }\n"
+                "            };\n"
+                "            try {\n"
+                "                app.registerReceiver(br, new android.content.IntentFilter(ConnectivityManager.CONNECTIVITY_ACTION));\n"
+                "                sNetReceivers.put(cb, br);\n"
+                "            } catch (Throwable ignored) {}\n"
+                "        }\n"
+                "    }\n"
+                "    public static void registerNetworkCallback(ConnectivityManager cm, NetworkRequest req, ConnectivityCallbacks.NetworkCallback cb) {\n"
+                "        registerNetworkCallbackImpl(cm, cb, null);\n"
+                "    }\n"
+                "    public static void registerNetworkCallback(ConnectivityManager cm, NetworkRequest req, ConnectivityCallbacks.NetworkCallback cb, Handler h) {\n"
+                "        registerNetworkCallbackImpl(cm, cb, h);\n"
+                "    }\n"
+                "    public static void registerDefaultNetworkCallback(ConnectivityManager cm, ConnectivityCallbacks.NetworkCallback cb) {\n"
+                "        registerNetworkCallbackImpl(cm, cb, null);\n"
+                "    }\n"
+                "    public static void registerDefaultNetworkCallback(ConnectivityManager cm, ConnectivityCallbacks.NetworkCallback cb, Handler h) {\n"
+                "        registerNetworkCallbackImpl(cm, cb, h);\n"
+                "    }\n"
+                "    public static void unregisterNetworkCallback(ConnectivityManager cm, ConnectivityCallbacks.NetworkCallback cb) {\n"
+                "        if (cb == null) return;\n"
+                "        Context app = j$.media.IcsMediaConfig.getAppContext();\n"
+                "        synchronized (sNetReceivers) {\n"
+                "            BroadcastReceiver br = sNetReceivers.remove(cb);\n"
+                "            if (br != null && app != null) try { app.unregisterReceiver(br); } catch (Throwable ignored) {}\n"
+                "        }\n"
+                "    }",
+                1,
+            )
+            # MediaCodec API 21+ getInputBuffer/getOutputBuffer & API 23+ setOutputSurface delegation
+            nt = nt.replace(
+                "    @SuppressWarnings(\"deprecation\")\n"
+                "    public static ByteBuffer getInputBuffer(MediaCodec mc, int idx) {\n"
+                "        ByteBuffer[] arr = mc.getInputBuffers();\n"
+                "        return (arr != null && idx >= 0 && idx < arr.length) ? arr[idx] : null;\n"
+                "    }\n"
+                "    @SuppressWarnings(\"deprecation\")\n"
+                "    public static ByteBuffer getOutputBuffer(MediaCodec mc, int idx) {\n"
+                "        ByteBuffer[] arr = mc.getOutputBuffers();\n"
+                "        return (arr != null && idx >= 0 && idx < arr.length) ? arr[idx] : null;\n"
+                "    }",
+                "    private static volatile boolean sMcBufInit;\n"
+                "    private static java.lang.reflect.Method sMcGetInBuf, sMcGetOutBuf, sMcSetOutSurf;\n"
+                "    private static void initMcReflect() {\n"
+                "        if (sMcBufInit) return;\n"
+                "        if (Build.VERSION.SDK_INT >= 21) {\n"
+                "            try { sMcGetInBuf = MediaCodec.class.getMethod(\"getInputBuffer\", int.class); } catch (Throwable ignored) {}\n"
+                "            try { sMcGetOutBuf = MediaCodec.class.getMethod(\"getOutputBuffer\", int.class); } catch (Throwable ignored) {}\n"
+                "        }\n"
+                "        if (Build.VERSION.SDK_INT >= 23) {\n"
+                "            try { sMcSetOutSurf = MediaCodec.class.getMethod(\"setOutputSurface\", Surface.class); } catch (Throwable ignored) {}\n"
+                "        }\n"
+                "        sMcBufInit = true;\n"
+                "    }\n"
+                "    @SuppressWarnings(\"deprecation\")\n"
+                "    public static ByteBuffer getInputBuffer(MediaCodec mc, int idx) {\n"
+                "        if (mc == null) return null;\n"
+                "        if (Build.VERSION.SDK_INT >= 21) {\n"
+                "            initMcReflect();\n"
+                "            if (sMcGetInBuf != null) {\n"
+                "                try { return (ByteBuffer) sMcGetInBuf.invoke(mc, Integer.valueOf(idx)); } catch (Throwable ignored) {}\n"
+                "            }\n"
+                "        }\n"
+                "        ByteBuffer[] arr = mc.getInputBuffers();\n"
+                "        return (arr != null && idx >= 0 && idx < arr.length) ? arr[idx] : null;\n"
+                "    }\n"
+                "    @SuppressWarnings(\"deprecation\")\n"
+                "    public static ByteBuffer getOutputBuffer(MediaCodec mc, int idx) {\n"
+                "        if (mc == null) return null;\n"
+                "        if (Build.VERSION.SDK_INT >= 21) {\n"
+                "            initMcReflect();\n"
+                "            if (sMcGetOutBuf != null) {\n"
+                "                try { return (ByteBuffer) sMcGetOutBuf.invoke(mc, Integer.valueOf(idx)); } catch (Throwable ignored) {}\n"
+                "            }\n"
+                "        }\n"
+                "        ByteBuffer[] arr = mc.getOutputBuffers();\n"
+                "        return (arr != null && idx >= 0 && idx < arr.length) ? arr[idx] : null;\n"
+                "    }",
+                1,
+            )
+            nt = nt.replace(
+                "    public static void setOutputSurface(MediaCodec mc, Surface s) {\n"
+                "        throw new IllegalStateException(\"MediaCodec.setOutputSurface not supported on API 19\");\n"
+                "    }",
+                "    public static void setOutputSurface(MediaCodec mc, Surface s) {\n"
+                "        if (mc != null && Build.VERSION.SDK_INT >= 23) {\n"
+                "            initMcReflect();\n"
+                "            if (sMcSetOutSurf != null) {\n"
+                "                try { sMcSetOutSurf.invoke(mc, s); return; } catch (java.lang.reflect.InvocationTargetException ite) {\n"
+                "                    Throwable c = ite.getCause();\n"
+                "                    if (c instanceof RuntimeException) throw (RuntimeException) c;\n"
+                "                } catch (Throwable ignored) {}\n"
+                "            }\n"
+                "        }\n"
+                "        throw new IllegalStateException(\"MediaCodec.setOutputSurface not supported on API \" + Build.VERSION.SDK_INT);\n"
+                "    }",
+                1,
+            )
+            # API 26+ startForegroundService & Paint.getFontVariationSettings
+            nt = nt.replace(
+                "    public static ComponentName startForegroundService(Context ctx, Intent intent) { return ctx.startService(intent); }",
+                "    private static volatile boolean sStartFgInit;\n"
+                "    private static java.lang.reflect.Method sStartFgSvc;\n"
+                "    public static ComponentName startForegroundService(Context ctx, Intent intent) {\n"
+                "        if (ctx == null) return null;\n"
+                "        if (Build.VERSION.SDK_INT >= 26) {\n"
+                "            if (!sStartFgInit) {\n"
+                "                try { sStartFgSvc = Context.class.getMethod(\"startForegroundService\", Intent.class); } catch (Throwable ignored) {}\n"
+                "                sStartFgInit = true;\n"
+                "            }\n"
+                "            if (sStartFgSvc != null) {\n"
+                "                try { return (ComponentName) sStartFgSvc.invoke(ctx, intent); } catch (Throwable ignored) {}\n"
+                "            }\n"
+                "        }\n"
+                "        return ctx.startService(intent);\n"
+                "    }",
+                1,
+            )
+            nt = nt.replace(
+                "    public static boolean setFontVariationSettings(Paint p, String settings) { return false; }",
+                "    public static String getFontVariationSettings(Paint p) { return null; }\n"
+                "    public static boolean setFontVariationSettings(Paint p, String settings) { return false; }",
+                1,
+            )
+            assert "sThemeOuterRes" in nt and "sNetReceivers" in nt and "sMcGetInBuf" in nt and "getFontVariationSettings(Paint" in nt, "AndroidMCompat audit fixes failed!"
         if fn == "WindowInsets.java":
             nt = (
                 "package j$.view;\n"
@@ -1244,7 +1604,9 @@ add("j$/provider/SettingsGlobal.java", """
 package j$.provider;
 import android.content.ContentResolver;
 import android.net.Uri;
+import android.os.Build;
 import android.provider.Settings;
+import java.lang.reflect.Method;
 public final class SettingsGlobal {
     public static final String ADB_ENABLED = "adb_enabled";
     public static final String AIRPLANE_MODE_ON = "airplane_mode_on";
@@ -1259,39 +1621,96 @@ public final class SettingsGlobal {
     public static final String STAY_ON_WHILE_PLUGGED_IN = "stay_on_while_plugged_in";
     public static final String TRANSITION_ANIMATION_SCALE = "transition_animation_scale";
     public static final String WINDOW_ANIMATION_SCALE = "window_animation_scale";
+    private static volatile boolean sInit;
+    private static Method sGetStr, sGetIntDef, sGetInt, sGetLongDef, sGetFloatDef, sGetUri, sPutInt, sPutStr;
+    private static void initReflect() {
+        if (sInit) return;
+        if (Build.VERSION.SDK_INT >= 17) {
+            try {
+                Class<?> g = Class.forName("android.provider.Settings$Global");
+                sGetStr = g.getMethod("getString", ContentResolver.class, String.class);
+                sGetIntDef = g.getMethod("getInt", ContentResolver.class, String.class, int.class);
+                sGetInt = g.getMethod("getInt", ContentResolver.class, String.class);
+                sGetLongDef = g.getMethod("getLong", ContentResolver.class, String.class, long.class);
+                sGetFloatDef = g.getMethod("getFloat", ContentResolver.class, String.class, float.class);
+                sGetUri = g.getMethod("getUriFor", String.class);
+                sPutInt = g.getMethod("putInt", ContentResolver.class, String.class, int.class);
+                sPutStr = g.getMethod("putString", ContentResolver.class, String.class, String.class);
+            } catch (Throwable ignored) {}
+        }
+        sInit = true;
+    }
     public static String getString(ContentResolver cr, String name) {
         if (cr == null || name == null) return null;
+        if (Build.VERSION.SDK_INT >= 17) {
+            initReflect();
+            if (sGetStr != null) try { return (String) sGetStr.invoke(null, cr, name); } catch (Throwable ignored) {}
+        }
         String v = Settings.System.getString(cr, name);
         return v != null ? v : Settings.Secure.getString(cr, name);
     }
     public static int getInt(ContentResolver cr, String name, int def) {
         if (cr == null || name == null) return def;
+        if (Build.VERSION.SDK_INT >= 17) {
+            initReflect();
+            if (sGetIntDef != null) try { return ((Integer) sGetIntDef.invoke(null, cr, name, Integer.valueOf(def))).intValue(); } catch (Throwable ignored) {}
+        }
         try { return Settings.System.getInt(cr, name); } catch (Throwable ignored) {}
         try { return Settings.Secure.getInt(cr, name); } catch (Throwable ignored) {}
         return def;
     }
     public static int getInt(ContentResolver cr, String name) throws Settings.SettingNotFoundException {
+        if (Build.VERSION.SDK_INT >= 17) {
+            initReflect();
+            if (sGetInt != null) {
+                try { return ((Integer) sGetInt.invoke(null, cr, name)).intValue(); } catch (java.lang.reflect.InvocationTargetException ite) {
+                    if (ite.getCause() instanceof Settings.SettingNotFoundException) throw (Settings.SettingNotFoundException) ite.getCause();
+                } catch (Throwable ignored) {}
+            }
+        }
         try { return Settings.System.getInt(cr, name); } catch (Settings.SettingNotFoundException e) {
             return Settings.Secure.getInt(cr, name);
         }
     }
     public static long getLong(ContentResolver cr, String name, long def) {
         if (cr == null || name == null) return def;
+        if (Build.VERSION.SDK_INT >= 17) {
+            initReflect();
+            if (sGetLongDef != null) try { return ((Long) sGetLongDef.invoke(null, cr, name, Long.valueOf(def))).longValue(); } catch (Throwable ignored) {}
+        }
         try { return Settings.System.getLong(cr, name); } catch (Throwable ignored) {}
         try { return Settings.Secure.getLong(cr, name); } catch (Throwable ignored) {}
         return def;
     }
     public static float getFloat(ContentResolver cr, String name, float def) {
         if (cr == null || name == null) return def;
+        if (Build.VERSION.SDK_INT >= 17) {
+            initReflect();
+            if (sGetFloatDef != null) try { return ((Float) sGetFloatDef.invoke(null, cr, name, Float.valueOf(def))).floatValue(); } catch (Throwable ignored) {}
+        }
         try { return Settings.System.getFloat(cr, name); } catch (Throwable ignored) {}
         try { return Settings.Secure.getFloat(cr, name); } catch (Throwable ignored) {}
         return def;
     }
-    public static Uri getUriFor(String name) { return Settings.System.getUriFor(name); }
+    public static Uri getUriFor(String name) {
+        if (Build.VERSION.SDK_INT >= 17) {
+            initReflect();
+            if (sGetUri != null) try { return (Uri) sGetUri.invoke(null, name); } catch (Throwable ignored) {}
+        }
+        return Settings.System.getUriFor(name);
+    }
     public static boolean putInt(ContentResolver cr, String name, int value) {
+        if (Build.VERSION.SDK_INT >= 17) {
+            initReflect();
+            if (sPutInt != null) try { return Boolean.TRUE.equals(sPutInt.invoke(null, cr, name, Integer.valueOf(value))); } catch (Throwable ignored) {}
+        }
         try { return Settings.System.putInt(cr, name, value); } catch (Throwable t) { return false; }
     }
     public static boolean putString(ContentResolver cr, String name, String value) {
+        if (Build.VERSION.SDK_INT >= 17) {
+            initReflect();
+            if (sPutStr != null) try { return Boolean.TRUE.equals(sPutStr.invoke(null, cr, name, value)); } catch (Throwable ignored) {}
+        }
         try { return Settings.System.putString(cr, name, value); } catch (Throwable t) { return false; }
     }
 }
@@ -1299,6 +1718,9 @@ public final class SettingsGlobal {
 
 add("j$/net/http/X509TrustManagerExtensions.java", """
 package j$.net.http;
+import android.os.Build;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.util.Arrays;
@@ -1306,9 +1728,44 @@ import java.util.List;
 import javax.net.ssl.X509TrustManager;
 public class X509TrustManagerExtensions {
     private final X509TrustManager mTm;
-    public X509TrustManagerExtensions(X509TrustManager tm) { mTm = tm; }
+    private final Object mReal;
+    private static volatile boolean sInit;
+    private static java.lang.reflect.Constructor<?> sCtor;
+    private static Method sCheck3, sIsUserAdded, sIsSameCfg;
+    private static void initReflect() {
+        if (sInit) return;
+        if (Build.VERSION.SDK_INT >= 17) {
+            try {
+                Class<?> c = Class.forName("android.net.http.X509TrustManagerExtensions");
+                sCtor = c.getConstructor(X509TrustManager.class);
+                sCheck3 = c.getMethod("checkServerTrusted", X509Certificate[].class, String.class, String.class);
+                try { sIsUserAdded = c.getMethod("isUserAddedCertificate", X509Certificate.class); } catch (Throwable ignored) {}
+                try { sIsSameCfg = c.getMethod("isSameTrustConfiguration", String.class, String.class); } catch (Throwable ignored) {}
+            } catch (Throwable ignored) {}
+        }
+        sInit = true;
+    }
+    public X509TrustManagerExtensions(X509TrustManager tm) {
+        mTm = tm;
+        Object r = null;
+        if (tm != null && Build.VERSION.SDK_INT >= 17) {
+            initReflect();
+            if (sCtor != null) try { r = sCtor.newInstance(tm); } catch (Throwable ignored) {}
+        }
+        mReal = r;
+    }
+    @SuppressWarnings("unchecked")
     public List<X509Certificate> checkServerTrusted(X509Certificate[] chain, String authType, String host)
             throws CertificateException {
+        if (mReal != null && sCheck3 != null) {
+            try {
+                return (List<X509Certificate>) sCheck3.invoke(mReal, chain, authType, host);
+            } catch (InvocationTargetException ite) {
+                Throwable cause = ite.getCause();
+                if (cause instanceof CertificateException) throw (CertificateException) cause;
+                if (cause instanceof RuntimeException) throw (RuntimeException) cause;
+            } catch (Throwable ignored) {}
+        }
         if (mTm != null) mTm.checkServerTrusted(chain, authType);
         return chain != null ? Arrays.asList(chain) : java.util.Collections.<X509Certificate>emptyList();
     }
@@ -1316,8 +1773,18 @@ public class X509TrustManagerExtensions {
             throws CertificateException {
         return checkServerTrusted(chain, authType, host);
     }
-    public boolean isUserAddedCertificate(X509Certificate cert) { return false; }
-    public boolean isSameTrustConfiguration(String hostname1, String hostname2) { return true; }
+    public boolean isUserAddedCertificate(X509Certificate cert) {
+        if (mReal != null && sIsUserAdded != null) {
+            try { return Boolean.TRUE.equals(sIsUserAdded.invoke(mReal, cert)); } catch (Throwable ignored) {}
+        }
+        return false;
+    }
+    public boolean isSameTrustConfiguration(String hostname1, String hostname2) {
+        if (mReal != null && sIsSameCfg != null) {
+            try { return Boolean.TRUE.equals(sIsSameCfg.invoke(mReal, hostname1, hostname2)); } catch (Throwable ignored) {}
+        }
+        return true;
+    }
 }
 """)
 
@@ -1355,6 +1822,7 @@ public final class IcsMediaConfig {
     private static final int TARGET_SHORT_SIDE = 720;
 
     private static volatile Context sAppContext;
+    public static Context getAppContext() { return sAppContext; }
     private static volatile boolean sRenderInitDone = false;
     private static volatile boolean sRenderScaleActive = false;
     private static volatile float sRenderScale = 1.0f;
@@ -1982,6 +2450,11 @@ public final class IcsMediaConfig {
             ClassLoader cl = prefScreen.getClass().getClassLoader();
             Class<?> prefCls = cl.loadClass("androidx.preference.Preference");
             Class<?> switchCls = cl.loadClass("org.chromium.components.browser_ui.settings.ChromeSwitchPreference");
+            // Deduplicate if MainSettings.f2() is ever called more than once on the same PreferenceScreen
+            try {
+                Method mFindPref = prefScreen.getClass().getMethod("W", CharSequence.class);
+                if (mFindPref.invoke(prefScreen, KEY_HW_VIDEO) != null) return;
+            } catch (Throwable ignored) {}
             boolean isJa = Locale.getDefault() != null && "ja".equals(Locale.getDefault().getLanguage());
 
             Method mSetKey = prefCls.getMethod("H", String.class);
@@ -1998,6 +2471,20 @@ public final class IcsMediaConfig {
                 fListener = prefCls.getField("I");
                 listenerCls = fListener.getType();
             } catch (Throwable ignored) {}
+
+            // Group our custom Android 4.0 Port switches under a dedicated Material 3 section header!
+            Object targetGroup = prefScreen;
+            try {
+                Class<?> catCls = cl.loadClass("androidx.preference.PreferenceCategory");
+                Object cat = catCls.getConstructor(Context.class, android.util.AttributeSet.class).newInstance(ctx, null);
+                mSetKey.invoke(cat, "ics_port_settings_category");
+                mSetTitle.invoke(cat, isJa ? "互換性・パフォーマンス設定 (Android 4.0 Port)"
+                                           : "Compatibility & Performance (Android 4.0 Port)");
+                if (fOrder != null) { try { fOrder.setInt(cat, 997); } catch (Throwable ignored) {} }
+                mAddPref.invoke(prefScreen, cat);
+                targetGroup = cat;
+            } catch (Throwable ignored) {}
+            final Object addTarget = targetGroup;
 
             // 1) Hardware Video Codec toggle (Android 4.1+)
             {
@@ -2031,7 +2518,7 @@ public final class IcsMediaConfig {
                         fListener.set(sw, proxy);
                     } catch (Throwable ignored) {}
                 }
-                mAddPref.invoke(prefScreen, sw);
+                mAddPref.invoke(addTarget, sw);
                 android.util.Log.i("IcsMediaConfig", "Attached HW Video Codec toggle (api16=" + api16 + ", checked=" + checked + ")");
             }
 
@@ -2075,7 +2562,7 @@ public final class IcsMediaConfig {
                         fListener.set(sw, proxy);
                     } catch (Throwable ignored) {}
                 }
-                mAddPref.invoke(prefScreen, sw);
+                mAddPref.invoke(addTarget, sw);
                 android.util.Log.i("IcsMediaConfig", "Attached 720p Render toggle (highRes=" + isHighRes + ", checked=" + checked + ", real=" + realStr + ")");
             }
             // 3) Discover Feed toggle (default ON, OFF disables InterestFeedV2 for lighter NTP)
@@ -2104,7 +2591,7 @@ public final class IcsMediaConfig {
                         fListener.set(sw, proxy);
                     } catch (Throwable ignored) {}
                 }
-                mAddPref.invoke(prefScreen, sw);
+                mAddPref.invoke(addTarget, sw);
                 android.util.Log.i("IcsMediaConfig", "Attached Discover Feed toggle (checked=" + checked + ")");
             }
             // 4) Android 4.0 CPU Video Mode toggle (default OFF; shows warning dialog when enabling)
@@ -2141,7 +2628,7 @@ public final class IcsMediaConfig {
                         fListener.set(sw, proxy);
                     } catch (Throwable ignored) {}
                 }
-                mAddPref.invoke(prefScreen, sw);
+                mAddPref.invoke(addTarget, sw);
                 android.util.Log.i("IcsMediaConfig", "Attached CPU Video 4.0 toggle (checked=" + checked + ")");
             }
             // 5) VP9 / AV1 Video Codec toggle (default OFF on ARMv7 so H.264 HW decode is used; ON enables VP9/AV1)
@@ -2170,7 +2657,7 @@ public final class IcsMediaConfig {
                         fListener.set(sw, proxy);
                     } catch (Throwable ignored) {}
                 }
-                mAddPref.invoke(prefScreen, sw);
+                mAddPref.invoke(addTarget, sw);
                 android.util.Log.i("IcsMediaConfig", "Attached VP9/AV1 toggle (checked=" + checked + ")");
             }
         } catch (Throwable t) {
@@ -3261,15 +3748,72 @@ public final class AndroidIcsCompat {
         if (c != null) c.startIntentSender(s, f, fm, fv, e);
     }
     public static boolean isKeyguardLocked(KeyguardManager km) { return km != null && km.inKeyguardRestrictedInputMode(); }
-    public static boolean isKeyguardSecure(KeyguardManager km) { return false; }
-    public static Notification.Builder addAction(Notification.Builder b, int icon, CharSequence title, PendingIntent pi) { return b; }
+    private static volatile boolean sKmSecInit;
+    private static java.lang.reflect.Method sKmIsSec;
+    public static boolean isKeyguardSecure(KeyguardManager km) {
+        if (km != null && Build.VERSION.SDK_INT >= 16) {
+            if (!sKmSecInit) {
+                try { sKmIsSec = KeyguardManager.class.getMethod("isKeyguardSecure"); } catch (Throwable ignored) {}
+                sKmSecInit = true;
+            }
+            if (sKmIsSec != null) try { return Boolean.TRUE.equals(sKmIsSec.invoke(km)); } catch (Throwable ignored) {}
+        }
+        return false;
+    }
+    private static volatile boolean sNbReflectInit;
+    private static java.lang.reflect.Method sNbAddAct, sNbBuild, sNbSetPrio, sNbSetShowWhen, sNbSetSubText;
+    private static void initNbReflect() {
+        if (sNbReflectInit) return;
+        if (Build.VERSION.SDK_INT >= 16) {
+            try { sNbAddAct = Notification.Builder.class.getMethod("addAction", int.class, CharSequence.class, PendingIntent.class); } catch (Throwable ignored) {}
+            try { sNbBuild = Notification.Builder.class.getMethod("build"); } catch (Throwable ignored) {}
+            try { sNbSetPrio = Notification.Builder.class.getMethod("setPriority", int.class); } catch (Throwable ignored) {}
+            try { sNbSetSubText = Notification.Builder.class.getMethod("setSubText", CharSequence.class); } catch (Throwable ignored) {}
+        }
+        if (Build.VERSION.SDK_INT >= 17) {
+            try { sNbSetShowWhen = Notification.Builder.class.getMethod("setShowWhen", boolean.class); } catch (Throwable ignored) {}
+        }
+        sNbReflectInit = true;
+    }
+    public static Notification.Builder addAction(Notification.Builder b, int icon, CharSequence title, PendingIntent pi) {
+        if (b != null && Build.VERSION.SDK_INT >= 16) {
+            initNbReflect();
+            if (sNbAddAct != null) try { sNbAddAct.invoke(b, Integer.valueOf(icon), title, pi); } catch (Throwable ignored) {}
+        }
+        return b;
+    }
     @SuppressWarnings("deprecation")
-    public static Notification build(Notification.Builder b) { return b != null ? b.getNotification() : new Notification(); }
+    public static Notification build(Notification.Builder b) {
+        if (b == null) return new Notification();
+        if (Build.VERSION.SDK_INT >= 16) {
+            initNbReflect();
+            if (sNbBuild != null) try { return (Notification) sNbBuild.invoke(b); } catch (Throwable ignored) {}
+        }
+        return b.getNotification();
+    }
     public static Notification.Builder setExtras(Notification.Builder b, Bundle e) { return b; }
-    public static Notification.Builder setPriority(Notification.Builder b, int p) { return b; }
-    public static Notification.Builder setShowWhen(Notification.Builder b, boolean s) { return b; }
+    public static Notification.Builder setPriority(Notification.Builder b, int p) {
+        if (b != null && Build.VERSION.SDK_INT >= 16) {
+            initNbReflect();
+            if (sNbSetPrio != null) try { sNbSetPrio.invoke(b, Integer.valueOf(p)); } catch (Throwable ignored) {}
+        }
+        return b;
+    }
+    public static Notification.Builder setShowWhen(Notification.Builder b, boolean s) {
+        if (b != null && Build.VERSION.SDK_INT >= 17) {
+            initNbReflect();
+            if (sNbSetShowWhen != null) try { sNbSetShowWhen.invoke(b, Boolean.valueOf(s)); } catch (Throwable ignored) {}
+        }
+        return b;
+    }
     public static Notification.Builder setStyle(Notification.Builder b, j$.app.NotificationStyle s) { return b; }
-    public static Notification.Builder setSubText(Notification.Builder b, CharSequence t) { return b; }
+    public static Notification.Builder setSubText(Notification.Builder b, CharSequence t) {
+        if (b != null && Build.VERSION.SDK_INT >= 16) {
+            initNbReflect();
+            if (sNbSetSubText != null) try { sNbSetSubText.invoke(b, t); } catch (Throwable ignored) {}
+        }
+        return b;
+    }
     public static Notification.Builder setUsesChronometer(Notification.Builder b, boolean u) { return b; }
     public static PendingIntent getActivity(Context c, int req, Intent i, int flags, Bundle b) {
         return PendingIntent.getActivity(c, req, i, flags);
@@ -3355,7 +3899,28 @@ public final class AndroidIcsCompat {
     public static ParcelFileDescriptor openFileDescriptor(ContentResolver cr, Uri u, String mode, j$.os.CancellationSignal cs) throws FileNotFoundException {
         return cr != null ? cr.openFileDescriptor(u, mode) : null;
     }
-    public static void takePersistableUriPermission(ContentResolver cr, Uri u, int flags) {}
+    private static volatile boolean sApi16ContentInit;
+    private static java.lang.reflect.Method sCrTakePerm, sCtxExtCacheDirs, sCtxExtFilesDirs, sIntentGetClip, sIntentSetClip, sDbSetFk;
+    private static void initApi16ContentReflect() {
+        if (sApi16ContentInit) return;
+        if (Build.VERSION.SDK_INT >= 16) {
+            try { sIntentGetClip = Intent.class.getMethod("getClipData"); } catch (Throwable ignored) {}
+            try { sIntentSetClip = Intent.class.getMethod("setClipData", ClipData.class); } catch (Throwable ignored) {}
+            try { sDbSetFk = SQLiteDatabase.class.getMethod("setForeignKeyConstraintsEnabled", boolean.class); } catch (Throwable ignored) {}
+        }
+        if (Build.VERSION.SDK_INT >= 19) {
+            try { sCrTakePerm = ContentResolver.class.getMethod("takePersistableUriPermission", Uri.class, int.class); } catch (Throwable ignored) {}
+            try { sCtxExtCacheDirs = Context.class.getMethod("getExternalCacheDirs"); } catch (Throwable ignored) {}
+            try { sCtxExtFilesDirs = Context.class.getMethod("getExternalFilesDirs", String.class); } catch (Throwable ignored) {}
+        }
+        sApi16ContentInit = true;
+    }
+    public static void takePersistableUriPermission(ContentResolver cr, Uri u, int flags) {
+        if (cr != null && u != null && Build.VERSION.SDK_INT >= 19) {
+            initApi16ContentReflect();
+            if (sCrTakePerm != null) try { sCrTakePerm.invoke(cr, u, Integer.valueOf(flags)); } catch (Throwable ignored) {}
+        }
+    }
     private static volatile boolean sCreateCfgInit;
     private static java.lang.reflect.Method sCreateCfgCtx;
     public static Context createConfigurationContext(Context ctx, Configuration cfg) {
@@ -3378,20 +3943,54 @@ public final class AndroidIcsCompat {
         return cur;
     }
     public static File[] getExternalCacheDirs(Context ctx) {
+        if (ctx != null && Build.VERSION.SDK_INT >= 19) {
+            initApi16ContentReflect();
+            if (sCtxExtCacheDirs != null) {
+                try {
+                    File[] res = (File[]) sCtxExtCacheDirs.invoke(ctx);
+                    if (res != null) return res;
+                } catch (Throwable ignored) {}
+            }
+        }
         File f = ctx != null ? ctx.getExternalCacheDir() : null;
         return f != null ? new File[]{f} : new File[0];
     }
     public static File[] getExternalFilesDirs(Context ctx, String type) {
+        if (ctx != null && Build.VERSION.SDK_INT >= 19) {
+            initApi16ContentReflect();
+            if (sCtxExtFilesDirs != null) {
+                try {
+                    File[] res = (File[]) sCtxExtFilesDirs.invoke(ctx, type);
+                    if (res != null) return res;
+                } catch (Throwable ignored) {}
+            }
+        }
         File f = ctx != null ? ctx.getExternalFilesDir(type) : null;
         return f != null ? new File[]{f} : new File[0];
     }
-    public static ClipData getClipData(Intent i) { return null; }
-    public static void setClipData(Intent i, ClipData cd) {}
+    public static ClipData getClipData(Intent i) {
+        if (i != null && Build.VERSION.SDK_INT >= 16) {
+            initApi16ContentReflect();
+            if (sIntentGetClip != null) try { return (ClipData) sIntentGetClip.invoke(i); } catch (Throwable ignored) {}
+        }
+        return null;
+    }
+    public static void setClipData(Intent i, ClipData cd) {
+        if (i != null && Build.VERSION.SDK_INT >= 16) {
+            initApi16ContentReflect();
+            if (sIntentSetClip != null) try { sIntentSetClip.invoke(i, cd); } catch (Throwable ignored) {}
+        }
+    }
     public static String normalizeMimeType(String type) { return type != null ? type.trim().toLowerCase(Locale.US) : null; }
     public static int getLayoutDirection(Configuration c) { return 0; }
     public static void setLocale(Configuration c, Locale l) { if (c != null) c.locale = l; }
     public static void close(SQLiteClosable c) { if (c != null) c.releaseReference(); }
-    public static void setForeignKeyConstraintsEnabled(SQLiteDatabase db, boolean enabled) {}
+    public static void setForeignKeyConstraintsEnabled(SQLiteDatabase db, boolean enabled) {
+        if (db != null && Build.VERSION.SDK_INT >= 16) {
+            initApi16ContentReflect();
+            if (sDbSetFk != null) try { sDbSetFk.invoke(db, Boolean.valueOf(enabled)); } catch (Throwable ignored) {}
+        }
+    }
 
     // --- Graphics / Bitmap / Paint / Path / SurfaceTexture / Drawable ---
     public static Bitmap createBitmap(DisplayMetrics dm, int w, int h, Bitmap.Config cfg) { return Bitmap.createBitmap(w, h, cfg); }
@@ -3458,8 +4057,28 @@ public final class AndroidIcsCompat {
     public static void drawVertices(Canvas c, Canvas.VertexMode mode, int vertexCount, float[] verts, int vertOffset, float[] texs, int texOffset, int[] colors, int colorOffset, short[] indices, int indexOffset, int indexCount, Paint paint) {
         if (c != null) try { c.drawVertices(mode, vertexCount, verts, vertOffset, texs, texOffset, colors, colorOffset, indices, indexOffset, indexCount, paint); } catch (UnsupportedOperationException ignored) {}
     }
-    public static void attachToGLContext(SurfaceTexture st, int texName) {}
-    public static void detachFromGLContext(SurfaceTexture st) {}
+    private static volatile boolean sStGlInit;
+    private static java.lang.reflect.Method sStAttachGl, sStDetachGl;
+    private static void initStGlReflect() {
+        if (sStGlInit) return;
+        if (Build.VERSION.SDK_INT >= 16) {
+            try { sStAttachGl = SurfaceTexture.class.getMethod("attachToGLContext", int.class); } catch (Throwable ignored) {}
+            try { sStDetachGl = SurfaceTexture.class.getMethod("detachFromGLContext"); } catch (Throwable ignored) {}
+        }
+        sStGlInit = true;
+    }
+    public static void attachToGLContext(SurfaceTexture st, int texName) {
+        if (st != null && Build.VERSION.SDK_INT >= 16) {
+            initStGlReflect();
+            if (sStAttachGl != null) try { sStAttachGl.invoke(st, Integer.valueOf(texName)); } catch (Throwable ignored) {}
+        }
+    }
+    public static void detachFromGLContext(SurfaceTexture st) {
+        if (st != null && Build.VERSION.SDK_INT >= 16) {
+            initStGlReflect();
+            if (sStDetachGl != null) try { sStDetachGl.invoke(st); } catch (Throwable ignored) {}
+        }
+    }
     public static int getAlpha(Drawable d) { return 255; }
     public static boolean isAutoMirrored(Drawable d) { return false; }
     public static void setAutoMirrored(Drawable d, boolean m) {}
@@ -3581,7 +4200,18 @@ public final class AndroidIcsCompat {
             return false;
         }
     }
-    public static boolean isActiveNetworkMetered(ConnectivityManager cm) { return false; }
+    private static volatile boolean sCmMeteredInit;
+    private static java.lang.reflect.Method sCmIsMetered;
+    public static boolean isActiveNetworkMetered(ConnectivityManager cm) {
+        if (cm != null && Build.VERSION.SDK_INT >= 16) {
+            if (!sCmMeteredInit) {
+                try { sCmIsMetered = ConnectivityManager.class.getMethod("isActiveNetworkMetered"); } catch (Throwable ignored) {}
+                sCmMeteredInit = true;
+            }
+            if (sCmIsMetered != null) try { return Boolean.TRUE.equals(sCmIsMetered.invoke(cm)); } catch (Throwable ignored) {}
+        }
+        return false;
+    }
     public static Uri normalizeScheme(Uri u) { return u; }
     public static NdefMessage newNdefMessage(NdefRecord first, NdefRecord[] rest) {
         NdefRecord[] all = new NdefRecord[1 + (rest != null ? rest.length : 0)];
@@ -3594,19 +4224,70 @@ public final class AndroidIcsCompat {
     public static void enableReaderMode(NfcAdapter a, Activity act, j$.nfc.NfcReaderCallback cb, int flags, Bundle extras) {}
 
     // --- OS / Bundle / HandlerThread / Looper / PFD / Process / StatFs / SystemClock / Text ---
-    public static IBinder getBinder(Bundle b, String key) { return null; }
-    public static void putBinder(Bundle b, String key, IBinder binder) {}
+    private static volatile boolean sOsReflectInit;
+    private static java.lang.reflect.Method sBundleGetBinder, sBundlePutBinder;
+    private static java.lang.reflect.Method sSfAvailBlocksL, sSfBlockCntL, sSfBlockSzL;
+    private static void initOsReflect() {
+        if (sOsReflectInit) return;
+        try {
+            if (Build.VERSION.SDK_INT >= 18) {
+                sBundleGetBinder = Bundle.class.getMethod("getBinder", String.class);
+                sBundlePutBinder = Bundle.class.getMethod("putBinder", String.class, IBinder.class);
+            } else {
+                sBundleGetBinder = Bundle.class.getMethod("getIBinder", String.class);
+                sBundlePutBinder = Bundle.class.getMethod("putIBinder", String.class, IBinder.class);
+            }
+        } catch (Throwable ignored) {}
+        if (Build.VERSION.SDK_INT >= 18) {
+            try { sSfAvailBlocksL = StatFs.class.getMethod("getAvailableBlocksLong"); } catch (Throwable ignored) {}
+            try { sSfBlockCntL = StatFs.class.getMethod("getBlockCountLong"); } catch (Throwable ignored) {}
+            try { sSfBlockSzL = StatFs.class.getMethod("getBlockSizeLong"); } catch (Throwable ignored) {}
+        }
+        sOsReflectInit = true;
+    }
+    public static IBinder getBinder(Bundle b, String key) {
+        if (b == null) return null;
+        initOsReflect();
+        if (sBundleGetBinder != null) try { return (IBinder) sBundleGetBinder.invoke(b, key); } catch (Throwable ignored) {}
+        return null;
+    }
+    public static void putBinder(Bundle b, String key, IBinder binder) {
+        if (b == null) return;
+        initOsReflect();
+        if (sBundlePutBinder != null) try { sBundlePutBinder.invoke(b, key, binder); } catch (Throwable ignored) {}
+    }
     public static boolean quitSafely(HandlerThread ht) { return ht != null && ht.quit(); }
     public static void quitSafely(Looper l) { if (l != null) l.quit(); }
     public static boolean canDetectErrors(ParcelFileDescriptor pfd) { return false; }
     public static void checkError(ParcelFileDescriptor pfd) {}
     public static j$.os.UserHandle myUserHandle() { return j$.os.UserHandle.OWNER; }
     @SuppressWarnings("deprecation")
-    public static long getAvailableBlocksLong(StatFs sf) { return sf != null ? (long) sf.getAvailableBlocks() : 0L; }
+    public static long getAvailableBlocksLong(StatFs sf) {
+        if (sf == null) return 0L;
+        if (Build.VERSION.SDK_INT >= 18) {
+            initOsReflect();
+            if (sSfAvailBlocksL != null) try { return ((Long) sSfAvailBlocksL.invoke(sf)).longValue(); } catch (Throwable ignored) {}
+        }
+        return ((long) sf.getAvailableBlocks()) & 0xFFFFFFFFL;
+    }
     @SuppressWarnings("deprecation")
-    public static long getBlockCountLong(StatFs sf) { return sf != null ? (long) sf.getBlockCount() : 0L; }
+    public static long getBlockCountLong(StatFs sf) {
+        if (sf == null) return 0L;
+        if (Build.VERSION.SDK_INT >= 18) {
+            initOsReflect();
+            if (sSfBlockCntL != null) try { return ((Long) sSfBlockCntL.invoke(sf)).longValue(); } catch (Throwable ignored) {}
+        }
+        return ((long) sf.getBlockCount()) & 0xFFFFFFFFL;
+    }
     @SuppressWarnings("deprecation")
-    public static long getBlockSizeLong(StatFs sf) { return sf != null ? (long) sf.getBlockSize() : 4096L; }
+    public static long getBlockSizeLong(StatFs sf) {
+        if (sf == null) return 4096L;
+        if (Build.VERSION.SDK_INT >= 18) {
+            initOsReflect();
+            if (sSfBlockSzL != null) try { return ((Long) sSfBlockSzL.invoke(sf)).longValue(); } catch (Throwable ignored) {}
+        }
+        return ((long) sf.getBlockSize()) & 0xFFFFFFFFL;
+    }
     public static long getAvailableBytes(StatFs sf) { return getAvailableBlocksLong(sf) * getBlockSizeLong(sf); }
     public static long getTotalBytes(StatFs sf) { return getBlockCountLong(sf) * getBlockSizeLong(sf); }
     public static long elapsedRealtimeNanos() { return SystemClock.elapsedRealtime() * 1000000L; }
@@ -3618,11 +4299,59 @@ public final class AndroidIcsCompat {
     public static View onCreateActionView(ActionProvider ap, MenuItem item) { return ap != null ? ap.onCreateActionView() : null; }
     public static boolean overridesItemVisibility(ActionProvider ap) { return false; }
     public static void setVisibilityListener(ActionProvider ap, j$.view.ActionProviderVisibilityListener l) {}
-    public static void applyOverrideConfiguration(ContextThemeWrapper ctw, Configuration cfg) {}
+    private static volatile boolean sViewApi16Init;
+    private static java.lang.reflect.Method sCtwOverrideCfg, sDispRealMetrics, sDispRealSize;
+    private static java.lang.reflect.Method sViewMinH, sViewMinW, sViewPostInvAnim, sViewPostAnim, sViewPostAnimDel;
+    private static java.lang.reflect.Method sRvSetPad, sTvLineSpExtra, sTvLineSpMult, sTvMaxLines, sTvMinLines;
+    private static void initViewApi16Reflect() {
+        if (sViewApi16Init) return;
+        if (Build.VERSION.SDK_INT >= 16) {
+            try { sViewMinH = View.class.getMethod("getMinimumHeight"); } catch (Throwable ignored) {}
+            try { sViewMinW = View.class.getMethod("getMinimumWidth"); } catch (Throwable ignored) {}
+            try { sViewPostInvAnim = View.class.getMethod("postInvalidateOnAnimation"); } catch (Throwable ignored) {}
+            try { sViewPostAnim = View.class.getMethod("postOnAnimation", Runnable.class); } catch (Throwable ignored) {}
+            try { sViewPostAnimDel = View.class.getMethod("postOnAnimationDelayed", Runnable.class, long.class); } catch (Throwable ignored) {}
+            try { sRvSetPad = RemoteViews.class.getMethod("setViewPadding", int.class, int.class, int.class, int.class, int.class); } catch (Throwable ignored) {}
+            try { sTvLineSpExtra = TextView.class.getMethod("getLineSpacingExtra"); } catch (Throwable ignored) {}
+            try { sTvLineSpMult = TextView.class.getMethod("getLineSpacingMultiplier"); } catch (Throwable ignored) {}
+            try { sTvMaxLines = TextView.class.getMethod("getMaxLines"); } catch (Throwable ignored) {}
+            try { sTvMinLines = TextView.class.getMethod("getMinLines"); } catch (Throwable ignored) {}
+        }
+        if (Build.VERSION.SDK_INT >= 17) {
+            try { sCtwOverrideCfg = ContextThemeWrapper.class.getMethod("applyOverrideConfiguration", Configuration.class); } catch (Throwable ignored) {}
+            try { sDispRealMetrics = Display.class.getMethod("getRealMetrics", DisplayMetrics.class); } catch (Throwable ignored) {}
+            try { sDispRealSize = Display.class.getMethod("getRealSize", Point.class); } catch (Throwable ignored) {}
+        }
+        sViewApi16Init = true;
+    }
+    public static void applyOverrideConfiguration(ContextThemeWrapper ctw, Configuration cfg) {
+        if (ctw != null && cfg != null && Build.VERSION.SDK_INT >= 17) {
+            initViewApi16Reflect();
+            if (sCtwOverrideCfg != null) try { sCtwOverrideCfg.invoke(ctw, cfg); } catch (Throwable ignored) {}
+        }
+    }
     public static int getFlags(Display d) { return 0; }
     public static String getName(Display d) { return "Built-in Screen"; }
-    public static void getRealMetrics(Display d, DisplayMetrics dm) { if (d != null) d.getMetrics(dm); }
-    public static void getRealSize(Display d, Point p) { if (d != null) d.getSize(p); }
+    public static void getRealMetrics(Display d, DisplayMetrics dm) {
+        if (d == null || dm == null) return;
+        if (Build.VERSION.SDK_INT >= 17) {
+            initViewApi16Reflect();
+            if (sDispRealMetrics != null) {
+                try { sDispRealMetrics.invoke(d, dm); return; } catch (Throwable ignored) {}
+            }
+        }
+        d.getMetrics(dm);
+    }
+    public static void getRealSize(Display d, Point p) {
+        if (d == null || p == null) return;
+        if (Build.VERSION.SDK_INT >= 17) {
+            initViewApi16Reflect();
+            if (sDispRealSize != null) {
+                try { sDispRealSize.invoke(d, p); return; } catch (Throwable ignored) {}
+            }
+        }
+        d.getSize(p);
+    }
     public static void apply(int g, int w, int h, Rect container, Rect outRect, int layoutDir) {
         Gravity.apply(g & ~0x00800000, w, h, container, outRect);
     }
@@ -3650,8 +4379,20 @@ public final class AndroidIcsCompat {
     public static boolean getFitsSystemWindows(View v) { return false; }
     public static int getImportantForAccessibility(View v) { return 0; }
     public static int getLayoutDirection(View v) { return 0; }
-    public static int getMinimumHeight(View v) { return 0; }
-    public static int getMinimumWidth(View v) { return 0; }
+    public static int getMinimumHeight(View v) {
+        if (v != null && Build.VERSION.SDK_INT >= 16) {
+            initViewApi16Reflect();
+            if (sViewMinH != null) try { return ((Integer) sViewMinH.invoke(v)).intValue(); } catch (Throwable ignored) {}
+        }
+        return 0;
+    }
+    public static int getMinimumWidth(View v) {
+        if (v != null && Build.VERSION.SDK_INT >= 16) {
+            initViewApi16Reflect();
+            if (sViewMinW != null) try { return ((Integer) sViewMinW.invoke(v)).intValue(); } catch (Throwable ignored) {}
+        }
+        return 0;
+    }
     public static j$.view.ViewOverlay getOverlay(View v) { return new j$.view.ViewOverlay(); }
     public static j$.view.ViewGroupOverlay getOverlay(ViewGroup vg) { return new j$.view.ViewGroupOverlay(); }
     public static int getPaddingEnd(View v) { return v != null ? v.getPaddingRight() : 0; }
@@ -3667,9 +4408,30 @@ public final class AndroidIcsCompat {
     public static boolean isInLayout(View v) { return false; }
     public static boolean isLaidOut(View v) { return v != null && (v.getWidth() > 0 || v.getHeight() > 0); }
     public static boolean isPaddingRelative(View v) { return false; }
-    public static void postInvalidateOnAnimation(View v) { if (v != null) v.postInvalidate(); }
-    public static void postOnAnimation(View v, Runnable r) { if (v != null) v.postDelayed(r, 16L); }
-    public static void postOnAnimationDelayed(View v, Runnable r, long d) { if (v != null) v.postDelayed(r, d); }
+    public static void postInvalidateOnAnimation(View v) {
+        if (v == null) return;
+        if (Build.VERSION.SDK_INT >= 16) {
+            initViewApi16Reflect();
+            if (sViewPostInvAnim != null) { try { sViewPostInvAnim.invoke(v); return; } catch (Throwable ignored) {} }
+        }
+        v.postInvalidate();
+    }
+    public static void postOnAnimation(View v, Runnable r) {
+        if (v == null) return;
+        if (Build.VERSION.SDK_INT >= 16) {
+            initViewApi16Reflect();
+            if (sViewPostAnim != null) { try { sViewPostAnim.invoke(v, r); return; } catch (Throwable ignored) {} }
+        }
+        v.postDelayed(r, 16L);
+    }
+    public static void postOnAnimationDelayed(View v, Runnable r, long d) {
+        if (v == null) return;
+        if (Build.VERSION.SDK_INT >= 16) {
+            initViewApi16Reflect();
+            if (sViewPostAnimDel != null) { try { sViewPostAnimDel.invoke(v, r, Long.valueOf(d)); return; } catch (Throwable ignored) {} }
+        }
+        v.postDelayed(r, d);
+    }
     public static void requestFitSystemWindows(View v) {}
     public static void setAccessibilityLiveRegion(View v, int m) {}
     @SuppressWarnings("deprecation")
@@ -3829,7 +4591,12 @@ public final class AndroidIcsCompat {
         }
         return port != null ? port : land;
     }
-    public static void setViewPadding(RemoteViews rv, int id, int l, int t, int r, int b) {}
+    public static void setViewPadding(RemoteViews rv, int id, int l, int t, int r, int b) {
+        if (rv != null && Build.VERSION.SDK_INT >= 16) {
+            initViewApi16Reflect();
+            if (sRvSetPad != null) try { sRvSetPad.invoke(rv, Integer.valueOf(id), Integer.valueOf(l), Integer.valueOf(t), Integer.valueOf(r), Integer.valueOf(b)); } catch (Throwable ignored) {}
+        }
+    }
     public static int getDropDownHorizontalOffset(Spinner s) { return 0; }
     public static int getDropDownVerticalOffset(Spinner s) { return 0; }
     public static int getDropDownWidth(Spinner s) { return ViewGroup.LayoutParams.WRAP_CONTENT; }
@@ -3841,11 +4608,35 @@ public final class AndroidIcsCompat {
     public static Drawable[] getCompoundDrawablesRelative(TextView tv) { return tv != null ? tv.getCompoundDrawables() : new Drawable[4]; }
     public static int getHighlightColor(TextView tv) { return 0x6633B5E5; }
     public static boolean getIncludeFontPadding(TextView tv) { return true; }
-    public static float getLineSpacingExtra(TextView tv) { return 0f; }
-    public static float getLineSpacingMultiplier(TextView tv) { return 1f; }
-    public static int getMaxLines(TextView tv) { return Integer.MAX_VALUE; }
+    public static float getLineSpacingExtra(TextView tv) {
+        if (tv != null && Build.VERSION.SDK_INT >= 16) {
+            initViewApi16Reflect();
+            if (sTvLineSpExtra != null) try { return ((Float) sTvLineSpExtra.invoke(tv)).floatValue(); } catch (Throwable ignored) {}
+        }
+        return 0f;
+    }
+    public static float getLineSpacingMultiplier(TextView tv) {
+        if (tv != null && Build.VERSION.SDK_INT >= 16) {
+            initViewApi16Reflect();
+            if (sTvLineSpMult != null) try { return ((Float) sTvLineSpMult.invoke(tv)).floatValue(); } catch (Throwable ignored) {}
+        }
+        return 1f;
+    }
+    public static int getMaxLines(TextView tv) {
+        if (tv != null && Build.VERSION.SDK_INT >= 16) {
+            initViewApi16Reflect();
+            if (sTvMaxLines != null) try { return ((Integer) sTvMaxLines.invoke(tv)).intValue(); } catch (Throwable ignored) {}
+        }
+        return Integer.MAX_VALUE;
+    }
     public static int getMinHeight(TextView tv) { return 0; }
-    public static int getMinLines(TextView tv) { return 0; }
+    public static int getMinLines(TextView tv) {
+        if (tv != null && Build.VERSION.SDK_INT >= 16) {
+            initViewApi16Reflect();
+            if (sTvMinLines != null) try { return ((Integer) sTvMinLines.invoke(tv)).intValue(); } catch (Throwable ignored) {}
+        }
+        return 0;
+    }
     public static int getMinWidth(TextView tv) { return 0; }
     public static void setCompoundDrawablesRelative(TextView tv, Drawable s, Drawable t, Drawable e, Drawable b) {
         if (tv != null) tv.setCompoundDrawables(s, t, e, b);
@@ -3971,11 +4762,19 @@ public final class AndroidIcsCompat {
         }
     }
 
-    // --- Ensure SettingsActivity window & root CoordinatorLayout always have crisp opaque surface bg on ICS ---
+    // --- Material 3 Settings Containment UI (rounded grouped cards, clean section headers, no Holo cyan box!) ---
+    private static final int TAG_SETTINGS_CARD_STATE = 0x7f1f5e77;
+    private static final int TAG_SETTINGS_ORIG_PAD   = 0x7f1f5e78;
+
+    private static boolean isNightMode(Context ctx) {
+        if (ctx == null || ctx.getResources() == null) return false;
+        return (ctx.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+    }
+
     public static void ensureSettingsBg(android.app.Activity activity) {
         if (activity == null) return;
-        boolean isNight = (activity.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
-        int bgColor = isNight ? 0xFF131314 : 0xFFFFFFFF;
+        boolean isNight = isNightMode(activity);
+        int bgColor = isNight ? 0xFF131314 : 0xFFF0F4F9;
         android.view.Window w = activity.getWindow();
         if (w != null) {
             w.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(bgColor));
@@ -3985,11 +4784,259 @@ public final class AndroidIcsCompat {
         View content = activity.findViewById(android.R.id.content);
         if (content != null) {
             content.setBackgroundColor(bgColor);
+            // Eliminate Android 4.0-4.4 Holo cyan/gray windowContentOverlay shadow across the top of Settings!
+            if (content instanceof android.widget.FrameLayout) {
+                try { ((android.widget.FrameLayout) content).setForeground(null); } catch (Throwable ignored) {}
+            }
             if (content instanceof ViewGroup && ((ViewGroup) content).getChildCount() > 0) {
                 View root = ((ViewGroup) content).getChildAt(0);
-                if (root != null) root.setBackgroundColor(bgColor);
+                if (root != null) {
+                    root.setBackgroundColor(bgColor);
+                    styleSettingsChromeBars(root, bgColor);
+                }
             }
         }
+    }
+
+    private static void styleSettingsChromeBars(View root, int bgColor) {
+        if (!(root instanceof ViewGroup)) return;
+        ViewGroup vg = (ViewGroup) root;
+        for (int i = 0; i < vg.getChildCount(); i++) {
+            View ch = vg.getChildAt(i);
+            if (ch == null) continue;
+            String cn = ch.getClass().getName();
+            if (cn.contains("AppBarLayout") || cn.contains("Toolbar")) {
+                ch.setBackgroundColor(bgColor);
+                styleSettingsChromeBars(ch, bgColor);
+            }
+        }
+    }
+
+    public static void styleSettingsRecyclerView(View rv) {
+        if (rv == null) return;
+        boolean isNight = isNightMode(rv.getContext());
+        int bgColor = isNight ? 0xFF131314 : 0xFFF0F4F9;
+        float d = rv.getResources().getDisplayMetrics().density;
+        rv.setBackgroundColor(bgColor);
+        if (rv.getParent() instanceof View) {
+            ((View) rv.getParent()).setBackgroundColor(bgColor);
+        }
+        rv.setPadding(rv.getPaddingLeft(), Math.max(rv.getPaddingTop(), (int) (4f * d)),
+                      rv.getPaddingRight(), Math.max(rv.getPaddingBottom(), (int) (24f * d)));
+        if (rv instanceof ViewGroup) {
+            ((ViewGroup) rv).setClipToPadding(false);
+        }
+        if (Build.VERSION.SDK_INT < 21) {
+            // Kill Android 4.0-4.4 neon Holo-blue overscroll edge glow on Material 3 settings canvas
+            rv.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        }
+    }
+
+    private static boolean isSettingsCategoryPref(Object pref) {
+        if (pref == null) return false;
+        Class<?> c = pref.getClass();
+        while (c != null) {
+            String n = c.getName();
+            if ("androidx.preference.PreferenceCategory".equals(n)) return true;
+            if ("androidx.preference.Preference".equals(n)) break;
+            c = c.getSuperclass();
+        }
+        return false;
+    }
+
+    private static boolean isSettingsCardPref(Object pref) {
+        if (pref == null) return false;
+        Class<?> c = pref.getClass();
+        while (c != null) {
+            String n = c.getName();
+            if ("androidx.preference.PreferenceCategory".equals(n)) return false;
+            if (n.contains("TextMessagePreference") ||
+                n.contains("LearnMorePreference") ||
+                n.contains("ButtonPreference") ||
+                n.contains("DividerPreference") ||
+                n.contains("IllustrationPreference") ||
+                n.contains("PromoCard") ||
+                n.contains("CardPreference") ||
+                n.contains("ExpandablePreferenceGroup")) {
+                return false;
+            }
+            if ("androidx.preference.Preference".equals(n)) break;
+            c = c.getSuperclass();
+        }
+        return true;
+    }
+
+    private static Drawable createSettingsCardDrawable(float topR, float botR, float d, boolean isNight) {
+        int fillNormal  = isNight ? 0xFF1F2023 : 0xFFFFFFFF;
+        int fillPressed = isNight ? 0xFF2D3138 : 0xFFE6EEF9;
+        int strokeColor = isNight ? 0xFF2E3035 : 0xFFE1E6EE;
+        int strokePx = Math.max(1, (int) (0.75f * d));
+        float[] radii = new float[] { topR, topR, topR, topR, botR, botR, botR, botR };
+
+        GradientDrawable normal = new GradientDrawable();
+        normal.setShape(GradientDrawable.RECTANGLE);
+        normal.setColor(fillNormal);
+        normal.setCornerRadii(radii);
+        normal.setStroke(strokePx, strokeColor);
+
+        GradientDrawable pressed = new GradientDrawable();
+        pressed.setShape(GradientDrawable.RECTANGLE);
+        pressed.setColor(fillPressed);
+        pressed.setCornerRadii(radii);
+        pressed.setStroke(strokePx, strokeColor);
+
+        android.graphics.drawable.StateListDrawable sld = new android.graphics.drawable.StateListDrawable();
+        sld.addState(new int[] { android.R.attr.state_pressed }, pressed);
+        sld.addState(new int[0], normal);
+        return sld;
+    }
+
+    private static boolean isGrayscaleColor(int argb) {
+        int r = (argb >> 16) & 0xFF;
+        int g = (argb >> 8) & 0xFF;
+        int b = argb & 0xFF;
+        return Math.abs(r - g) <= 22 && Math.abs(g - b) <= 22 && Math.abs(r - b) <= 22;
+    }
+
+    public static void styleSettingsPreferenceRow(View view, int pos, java.util.List<?> list) {
+        if (view == null || list == null || pos < 0 || pos >= list.size()) return;
+        try {
+            Object pref = list.get(pos);
+            boolean isCat = isSettingsCategoryPref(pref);
+            boolean isCard = !isCat && isSettingsCardPref(pref);
+            boolean prevCard = pos > 0 && isSettingsCardPref(list.get(pos - 1));
+            boolean nextCard = (pos + 1 < list.size()) && isSettingsCardPref(list.get(pos + 1));
+            boolean isNight = isNightMode(view.getContext());
+            boolean enabled = view.isEnabled();
+            float d = view.getResources().getDisplayMetrics().density;
+
+            int[] origPad = (int[]) view.getTag(TAG_SETTINGS_ORIG_PAD);
+            if (origPad == null) {
+                origPad = new int[] {
+                    view.getPaddingLeft(), view.getPaddingTop(),
+                    view.getPaddingRight(), view.getPaddingBottom()
+                };
+                view.setTag(TAG_SETTINGS_ORIG_PAD, origPad);
+            }
+
+            int stateKey = (isCard ? 0x100 : 0) | (isCat ? 0x200 : 0) |
+                           (prevCard ? 1 : 0) | (nextCard ? 2 : 0) |
+                           (isNight ? 4 : 0) | (enabled ? 8 : 0);
+
+            Object cachedTag = view.getTag(TAG_SETTINGS_CARD_STATE);
+            Object[] cache = (cachedTag instanceof Object[]) ? (Object[]) cachedTag : null;
+
+            if (isCard) {
+                Drawable cardBg;
+                if (cache != null && ((Integer) cache[0]).intValue() == stateKey && cache[1] instanceof Drawable) {
+                    cardBg = (Drawable) cache[1];
+                } else {
+                    float bigR = 18f * d;
+                    float smallR = 4f * d;
+                    float topR = prevCard ? smallR : bigR;
+                    float botR = nextCard ? smallR : bigR;
+                    cardBg = createSettingsCardDrawable(topR, botR, d, isNight);
+                    view.setTag(TAG_SETTINGS_CARD_STATE, new Object[] { Integer.valueOf(stateKey), cardBg });
+                }
+                if (view.getBackground() != cardBg) {
+                    view.setBackgroundDrawable(cardBg);
+                }
+                int pl = Math.max(origPad[0], (int) (16f * d));
+                int pt = Math.max(origPad[1], (int) (11f * d));
+                int pr = Math.max(origPad[2], (int) (16f * d));
+                int pb = Math.max(origPad[3], (int) (11f * d));
+                view.setPadding(pl, pt, pr, pb);
+                view.setMinimumHeight((int) (52f * d));
+
+                View titleV = view.findViewById(android.R.id.title);
+                if (titleV instanceof TextView) {
+                    TextView tv = (TextView) titleV;
+                    if (tv.getTextSize() / d < 14.5f) {
+                        tv.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 15.5f);
+                    }
+                    int curCol = tv.getCurrentTextColor();
+                    if (isGrayscaleColor(curCol)) {
+                        int want = enabled ? (isNight ? 0xFFE3E3E3 : 0xFF1F1F1F) : 0xFF8E918F;
+                        tv.setTextColor(want);
+                    }
+                }
+                View sumV = view.findViewById(android.R.id.summary);
+                if (sumV instanceof TextView) {
+                    TextView sv = (TextView) sumV;
+                    if (sv.getTextSize() / d < 12.5f) {
+                        sv.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13f);
+                    }
+                    int curCol = sv.getCurrentTextColor();
+                    if (isGrayscaleColor(curCol)) {
+                        int want = enabled ? (isNight ? 0xFFC4C7C5 : 0xFF444746) : 0xFF8E918F;
+                        sv.setTextColor(want);
+                    }
+                    sv.setLineSpacing(1.5f * d, 1.0f);
+                }
+            } else if (isCat) {
+                view.setTag(TAG_SETTINGS_CARD_STATE, new Object[] { Integer.valueOf(stateKey), null });
+                if (view.getBackground() != null) {
+                    view.setBackgroundDrawable(null);
+                }
+                // Collapse reserved 56dp icon_frame in PreferenceCategory so headers align cleanly with cards!
+                View iconFrame1 = view.findViewById(0x7f0105c8);
+                if (iconFrame1 != null) iconFrame1.setVisibility(View.GONE);
+                View iconFrame2 = view.findViewById(0x0102003e);
+                if (iconFrame2 != null) iconFrame2.setVisibility(View.GONE);
+                view.setPadding((int) (24f * d), (int) (10f * d), (int) (24f * d), (int) (4f * d));
+                view.setMinimumHeight(0);
+                View titleV = view.findViewById(android.R.id.title);
+                if (titleV instanceof TextView) {
+                    TextView tv = (TextView) titleV;
+                    tv.setTransformationMethod(null);
+                    tv.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13.5f);
+                    tv.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                    tv.setTextColor(isNight ? 0xFFA8C7FA : 0xFF0B57D0);
+                    tv.setPadding(0, 0, 0, 0);
+                    if (tv.getParent() instanceof View && tv.getParent() != view) {
+                        View tp = (View) tv.getParent();
+                        tp.setPadding(0, 0, 0, 0);
+                    }
+                }
+            } else {
+                if (cache != null) {
+                    view.setTag(TAG_SETTINGS_CARD_STATE, null);
+                    view.setBackgroundDrawable(null);
+                    view.setPadding(origPad[0], origPad[1], origPad[2], origPad[3]);
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    public static void getSettingsItemOffsets(Rect outRect, View view, int pos, java.util.List<?> list) {
+        if (outRect == null || view == null || list == null || pos < 0 || pos >= list.size()) return;
+        try {
+            styleSettingsPreferenceRow(view, pos, list);
+            Object pref = list.get(pos);
+            boolean isCat = isSettingsCategoryPref(pref);
+            boolean isCard = !isCat && isSettingsCardPref(pref);
+            float d = view.getResources().getDisplayMetrics().density;
+            if (isCard) {
+                boolean prevCard = pos > 0 && isSettingsCardPref(list.get(pos - 1));
+                boolean nextCard = (pos + 1 < list.size()) && isSettingsCardPref(list.get(pos + 1));
+                int side = (int) (14f * d);
+                outRect.left = side;
+                outRect.right = side;
+                outRect.top = prevCard ? Math.max(2, (int) (2.5f * d)) : (int) (4f * d);
+                outRect.bottom = nextCard ? 0 : (int) (6f * d);
+            } else if (isCat) {
+                outRect.left = 0;
+                outRect.right = 0;
+                outRect.top = (pos == 0) ? (int) (2f * d) : (int) (12f * d);
+                outRect.bottom = (int) (2f * d);
+            } else {
+                int m = (int) (6f * d);
+                outRect.left = m;
+                outRect.right = m;
+                outRect.top = (int) (4f * d);
+                outRect.bottom = (int) (4f * d);
+            }
+        } catch (Throwable ignored) {}
     }
 
     // --- Legacy Camera API fallback for VideoCaptureFactory on Android 4.0-4.4 (API < 21 has no camera2!) ---
@@ -4531,6 +5578,47 @@ public final class AndroidIcsCompat {
     public static boolean commitContent(android.view.inputmethod.InputConnectionWrapper icw, Object info, int flags, Bundle opts) { return false; }
     public static void onPointerCaptureChanged(android.view.Window.Callback cb, boolean hasCapture) {}
     public static void onProvideKeyboardShortcuts(android.view.Window.Callback cb, List<?> data, android.view.Menu menu, int deviceId) {}
+
+    // --- API 24-25 field access guards (EditorInfo.contentMimeTypes, ApplicationInfo.deviceProtectedDataDir, FeatureInfo.version) ---
+    private static volatile boolean sApi24FieldsInit;
+    private static java.lang.reflect.Field sEiMimeTypes, sAiDevProtDir, sFiVersion;
+    private static void initApi24FieldsReflect() {
+        if (sApi24FieldsInit) return;
+        if (Build.VERSION.SDK_INT >= 24) {
+            try { sAiDevProtDir = ApplicationInfo.class.getField("deviceProtectedDataDir"); } catch (Throwable ignored) {}
+            try { sFiVersion = android.content.pm.FeatureInfo.class.getField("version"); } catch (Throwable ignored) {}
+        }
+        if (Build.VERSION.SDK_INT >= 25) {
+            try { sEiMimeTypes = android.view.inputmethod.EditorInfo.class.getField("contentMimeTypes"); } catch (Throwable ignored) {}
+        }
+        sApi24FieldsInit = true;
+    }
+    public static void setEditorContentMimeTypes(android.view.inputmethod.EditorInfo ei, String[] mimes) {
+        if (ei != null && Build.VERSION.SDK_INT >= 25) {
+            initApi24FieldsReflect();
+            if (sEiMimeTypes != null) try { sEiMimeTypes.set(ei, mimes); } catch (Throwable ignored) {}
+        }
+    }
+    public static String getDeviceProtectedDataDir(ApplicationInfo ai) {
+        if (ai == null) return null;
+        if (Build.VERSION.SDK_INT >= 24) {
+            initApi24FieldsReflect();
+            if (sAiDevProtDir != null) {
+                try {
+                    String s = (String) sAiDevProtDir.get(ai);
+                    if (s != null) return s;
+                } catch (Throwable ignored) {}
+            }
+        }
+        return ai.dataDir;
+    }
+    public static int getFeatureInfoVersion(android.content.pm.FeatureInfo fi) {
+        if (fi != null && Build.VERSION.SDK_INT >= 24) {
+            initApi24FieldsReflect();
+            if (sFiVersion != null) try { return sFiVersion.getInt(fi); } catch (Throwable ignored) {}
+        }
+        return 0;
+    }
 }
 """)
 
@@ -4854,6 +5942,14 @@ public final class MultiDexCompat {
                     } catch (Throwable ignored) {}
                 }
 
+                if (!valid) {
+                    // Clean stale dexopt files before re-extracting/dexopting on APK upgrade
+                    File[] staleOdex = optDir.listFiles();
+                    if (staleOdex != null) {
+                        for (File sf : staleOdex) { try { sf.delete(); } catch (Throwable ignored) {} }
+                    }
+                }
+
                 ZipFile apkZip = new ZipFile(sourceApk);
                 try {
                     byte[] copyBuf = new byte[32768];
@@ -4871,6 +5967,13 @@ public final class MultiDexCompat {
                     apkZip.close();
                 }
 
+                // Hold FileLock across installSecondaryDexes() so concurrent Browser/GPU/Renderer processes
+                // on first boot/upgrade serialize dexopt cleanly instead of corrupting each other's odex!
+                if (!secondaryZips.isEmpty()) {
+                    installSecondaryDexes(context.getClassLoader(), optDir, secondaryZips);
+                    Log.i(TAG, "Installed " + secondaryZips.size() + " secondary DEX archives on API " + Build.VERSION.SDK_INT);
+                }
+
                 if (!valid) {
                     FileOutputStream fos = new FileOutputStream(stampFile);
                     fos.write(stamp.getBytes("UTF-8"));
@@ -4880,11 +5983,6 @@ public final class MultiDexCompat {
                 try { lock.release(); } catch (Throwable ignored) {}
                 try { ch.close(); } catch (Throwable ignored) {}
                 try { raf.close(); } catch (Throwable ignored) {}
-            }
-
-            if (!secondaryZips.isEmpty()) {
-                installSecondaryDexes(context.getClassLoader(), optDir, secondaryZips);
-                Log.i(TAG, "Installed " + secondaryZips.size() + " secondary DEX archives on API " + Build.VERSION.SDK_INT);
             }
         } catch (Throwable t) {
             Log.e(TAG, "MultiDex installation failed!", t);

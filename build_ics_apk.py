@@ -30,9 +30,9 @@ QUICK = "--quick" in sys.argv
 PROJ = r"."
 KK_PROJ = r"../chrome138-kk-port"
 ORIG_APK = (
-    r"input/chrome_138_armeabi-v7a.apk"
+    r"input\com.android.chrome_138.0.7204.179-720417920_minAPI26_maxAPI28(armeabi-v7a)(nodpi)_apkmirror.com.apk"
     if ABI == "armeabi-v7a"
-    else r"input/chrome_138_x86.apk"
+    else r"input\com.android.chrome_138.0.7204.180-720418026_minAPI26_maxAPI28(x86)(nodpi)_apkmirror.com.apk"
 )
 
 JAVA = r"java"
@@ -1605,7 +1605,10 @@ def main():
             sig_hdr = f".method public constructor <init>{desc}"
             if sig_hdr not in st:
                 pslots = _count_param_regs(desc)
-                if pslots == 0:
+                if gp_cls == "Landroid/view/View$BaseSavedState;" and desc == "(Landroid/os/Parcel;Ljava/lang/ClassLoader;)V":
+                    # BaseSavedState(Parcel, ClassLoader) is API 24+; forward to API 1 BaseSavedState(Parcel)
+                    fwd_inv = "    invoke-direct {p0, p1}, Landroid/view/View$BaseSavedState;-><init>(Landroid/os/Parcel;)V"
+                elif pslots == 0:
                     fwd_inv = f"    invoke-direct {{p0}}, {gp_cls}-><init>{desc}"
                 else:
                     fwd_inv = f"    invoke-direct/range {{p0 .. p{pslots}}}, {gp_cls}-><init>{desc}"
@@ -2811,6 +2814,313 @@ def main():
             if nt != t:
                 open(wa5_smali, "w", encoding="utf-8").write(nt)
                 print("  Patched Wa5.1.smali (RxThreadFactory) -> 256KB Dalvik stack!")
+
+    # =========================================================================
+    # Exhaustive API 21-26 bytecode audit crash-bomb fixes (Android 4.0-7.1)
+    # =========================================================================
+    # A1. ea7.1.smali: ApplicationInfo.storageUuid (API 26+) -> AndroidMCompat.UUID_DEFAULT
+    ea7_smali = os.path.join(SMALI_ROOT, "smali", "ea7.1.smali")
+    if os.path.exists(ea7_smali):
+        t = open(ea7_smali, "r", encoding="utf-8").read()
+        old = "    iget-object v3, v3, Landroid/content/pm/ApplicationInfo;->storageUuid:Ljava/util/UUID;"
+        if old in t:
+            open(ea7_smali, "w", encoding="utf-8").write(
+                t.replace(old, "    sget-object v3, Lj$/AndroidMCompat;->UUID_DEFAULT:Ljava/util/UUID;")
+            )
+            print("  Patched ea7.1.smali ApplicationInfo.storageUuid (API 26+) -> UUID_DEFAULT!")
+
+    # A2. lq.3.smali: Paint.getFontVariationSettings() (API 26+) -> AndroidMCompat.getFontVariationSettings(Paint)
+    lq3_smali = os.path.join(SMALI_ROOT, "smali", "lq.3.smali")
+    if os.path.exists(lq3_smali):
+        t = open(lq3_smali, "r", encoding="utf-8").read()
+        old = "    invoke-virtual {v6}, Landroid/graphics/Paint;->getFontVariationSettings()Ljava/lang/String;"
+        if old in t:
+            open(lq3_smali, "w", encoding="utf-8").write(
+                t.replace(old, "    invoke-static {v6}, Lj$/AndroidMCompat;->getFontVariationSettings(Landroid/graphics/Paint;)Ljava/lang/String;")
+            )
+            print("  Patched lq.3.smali Paint.getFontVariationSettings() (API 26+) -> AndroidMCompat!")
+
+    # A3. vn1.smali: Notification.audioAttributes:Lj$/media/AudioAttributes; (type mismatch/missing field) -> nop
+    vn1_smali = os.path.join(SMALI_ROOT, "smali", "vn1.smali")
+    if os.path.exists(vn1_smali):
+        t = open(vn1_smali, "r", encoding="utf-8").read()
+        old = "    iput-object v0, v11, Landroid/app/Notification;->audioAttributes:Lj$/media/AudioAttributes;"
+        if old in t:
+            open(vn1_smali, "w", encoding="utf-8").write(t.replace(old, "    nop"))
+            print("  Patched vn1.smali Notification.audioAttributes NoSuchFieldError -> nop!")
+
+    # A4. ViewPager2$SavedState.smali: BaseSavedState(Parcel, ClassLoader) (API 24+) -> BaseSavedState(Parcel)
+    vp2_smali = os.path.join(SMALI_ROOT, "smali_classes5", "androidx", "viewpager2", "widget", "ViewPager2$SavedState.smali")
+    if os.path.exists(vp2_smali):
+        t = open(vp2_smali, "r", encoding="utf-8").read()
+        nt = t.replace(
+            "invoke-direct {p0, p1, p2}, Landroid/view/View$BaseSavedState;-><init>(Landroid/os/Parcel;Ljava/lang/ClassLoader;)V",
+            "invoke-direct {p0, p1}, Landroid/view/View$BaseSavedState;-><init>(Landroid/os/Parcel;)V",
+        ).replace(
+            "invoke-direct/range {p0 .. p2}, Landroid/view/View$BaseSavedState;-><init>(Landroid/os/Parcel;Ljava/lang/ClassLoader;)V",
+            "invoke-direct {p0, p1}, Landroid/view/View$BaseSavedState;-><init>(Landroid/os/Parcel;)V",
+        )
+        if nt != t:
+            open(vp2_smali, "w", encoding="utf-8").write(nt)
+            print("  Patched ViewPager2$SavedState BaseSavedState(Parcel, ClassLoader) -> API 1 BaseSavedState(Parcel)!")
+
+    # A5. Ip.1.smali: EditorInfo.contentMimeTypes (API 25+) + requestDragAndDropPermissions (API 24+)
+    ip1_smali = os.path.join(SMALI_ROOT, "smali", "Ip.1.smali")
+    if os.path.exists(ip1_smali):
+        t = open(ip1_smali, "r", encoding="utf-8").read()
+        nt = t.replace(
+            "    iput-object v1, p1, Landroid/view/inputmethod/EditorInfo;->contentMimeTypes:[Ljava/lang/String;",
+            "    invoke-static {p1, v1}, Lj$/AndroidIcsCompat;->setEditorContentMimeTypes(Landroid/view/inputmethod/EditorInfo;[Ljava/lang/String;)V",
+        ).replace(
+            "    invoke-virtual {v0, p1}, Landroid/app/Activity;->requestDragAndDropPermissions(Landroid/view/DragEvent;)Landroid/view/DragAndDropPermissions;",
+            "    invoke-static {v0, p1}, Lj$/AndroidIcsCompat;->requestDragAndDropPermissions(Landroid/app/Activity;Landroid/view/DragEvent;)Ljava/lang/Object;",
+        )
+        if nt != t:
+            open(ip1_smali, "w", encoding="utf-8").write(nt)
+            print("  Patched Ip.1.smali EditorInfo.contentMimeTypes & requestDragAndDropPermissions!")
+
+    # A6. kO5.smali: ApplicationInfo.deviceProtectedDataDir (API 24+) -> AndroidIcsCompat.getDeviceProtectedDataDir
+    ko5_smali = os.path.join(SMALI_ROOT, "smali", "kO5.smali")
+    if os.path.exists(ko5_smali):
+        t = open(ko5_smali, "r", encoding="utf-8").read()
+        old = "    iget-object v0, v0, Landroid/content/pm/ApplicationInfo;->deviceProtectedDataDir:Ljava/lang/String;"
+        if old in t:
+            open(ko5_smali, "w", encoding="utf-8").write(
+                t.replace(old, "    invoke-static {v0}, Lj$/AndroidIcsCompat;->getDeviceProtectedDataDir(Landroid/content/pm/ApplicationInfo;)Ljava/lang/String;\n    move-result-object v0")
+            )
+            print("  Patched kO5.smali ApplicationInfo.deviceProtectedDataDir (API 24+) -> AndroidIcsCompat!")
+
+    # A7. DeviceInfo.smali: FeatureInfo.version (API 24+) -> AndroidIcsCompat.getFeatureInfoVersion
+    di_smali = os.path.join(SMALI_ROOT, "smali", "org", "chromium", "base", "DeviceInfo.smali")
+    if os.path.exists(di_smali):
+        t = open(di_smali, "r", encoding="utf-8").read()
+        old = "    iget v1, v4, Landroid/content/pm/FeatureInfo;->version:I"
+        if old in t:
+            open(di_smali, "w", encoding="utf-8").write(
+                t.replace(old, "    invoke-static {v4}, Lj$/AndroidIcsCompat;->getFeatureInfoVersion(Landroid/content/pm/FeatureInfo;)I\n    move-result v1")
+            )
+            print("  Patched DeviceInfo.smali FeatureInfo.version (API 24+) -> AndroidIcsCompat!")
+
+    # A8. HN.smali, Wn0.1.smali, CompositorViewHolder.smali: guard API 24 requestDragAndDropPermissions with SDK_INT >= 24
+    hn_smali = os.path.join(SMALI_ROOT, "smali", "HN.smali")
+    if os.path.exists(hn_smali):
+        t = open(hn_smali, "r", encoding="utf-8").read()
+        old = "    invoke-virtual {v1, p1}, Landroid/app/Activity;->requestDragAndDropPermissions(Landroid/view/DragEvent;)Landroid/view/DragAndDropPermissions;"
+        if old in t and "add-int/lit8 v2, v2, -0x18" not in t:
+            rep = (
+                "    sget v2, Landroid/os/Build$VERSION;->SDK_INT:I\n"
+                "    add-int/lit8 v2, v2, -0x18\n"
+                "    if-ltz v2, :cond_2\n"
+                + old
+            )
+            open(hn_smali, "w", encoding="utf-8").write(t.replace(old, rep, 1))
+            print("  Patched HN.smali requestDragAndDropPermissions -> SDK_INT >= 24 guard!")
+
+    wn0_smali = os.path.join(SMALI_ROOT, "smali_classes5", "Wn0.1.smali")
+    if os.path.exists(wn0_smali):
+        t = open(wn0_smali, "r", encoding="utf-8").read()
+        old = ".method public final c(Landroid/view/DragEvent;)Landroid/view/DragAndDropPermissions;\n    .locals 2\n"
+        if old in t and ":cond_ics_dnd_ok" not in t:
+            rep = (
+                old
+                + "\n    sget v0, Landroid/os/Build$VERSION;->SDK_INT:I\n"
+                + "    add-int/lit8 v0, v0, -0x18\n"
+                + "    if-gez v0, :cond_ics_dnd_ok\n"
+                + "    const/4 p1, 0x0\n"
+                + "    return-object p1\n"
+                + "    :cond_ics_dnd_ok\n"
+            )
+            open(wn0_smali, "w", encoding="utf-8").write(t.replace(old, rep, 1))
+            print("  Patched Wn0.1.smali requestDragAndDropPermissions -> SDK_INT >= 24 guard!")
+
+    cvh_smali = os.path.join(SMALI_ROOT, "smali_classes5", "org", "chromium", "chrome", "browser", "compositor", "CompositorViewHolder.smali")
+    if os.path.exists(cvh_smali):
+        t = open(cvh_smali, "r", encoding="utf-8").read()
+        if ":cond_ics_skip_dnd" not in t:
+            nt = re.sub(
+                r"(    iget-object v1, p0, Lorg/chromium/chrome/browser/compositor/CompositorViewHolder;->J:Landroid/app/Activity;\s+(?:\.line \d+\s+)*invoke-virtual \{v1, p1\}, Landroid/app/Activity;->requestDragAndDropPermissions\(Landroid/view/DragEvent;\)Landroid/view/DragAndDropPermissions;\s+(?:\.line \d+\s+)*move-result-object v1\s+(?:\.line \d+\s+)*iput-object v1, p0, Lorg/chromium/chrome/browser/compositor/CompositorViewHolder;->u0:Landroid/view/DragAndDropPermissions;)",
+                "    sget v1, Landroid/os/Build$VERSION;->SDK_INT:I\n    add-int/lit8 v1, v1, -0x18\n    if-ltz v1, :cond_ics_skip_dnd\n\\1\n    :cond_ics_skip_dnd",
+                t,
+                count=1,
+            )
+            if nt != t:
+                open(cvh_smali, "w", encoding="utf-8").write(nt)
+                print("  Patched CompositorViewHolder.smali requestDragAndDropPermissions -> SDK_INT >= 24 guard!")
+
+    # A9. y72.smali: guard API 26 PictureInPictureParams$Builder & setPictureInPictureParams with SDK_INT >= 26
+    y72_smali = os.path.join(SMALI_ROOT, "smali_classes5", "y72.smali")
+    if os.path.exists(y72_smali):
+        t = open(y72_smali, "r", encoding="utf-8").read()
+        old = "    new-instance v1, Landroid/app/PictureInPictureParams$Builder;"
+        if old in t and ":cond_ics_pip_ok" not in t:
+            rep = (
+                "    sget v1, Landroid/os/Build$VERSION;->SDK_INT:I\n"
+                "    const/16 v2, 0x1a\n"
+                "    if-ge v1, v2, :cond_ics_pip_ok\n"
+                "    return-void\n"
+                "    :cond_ics_pip_ok\n"
+                + old
+            )
+            open(y72_smali, "w", encoding="utf-8").write(t.replace(old, rep, 1))
+            print("  Patched y72.smali PictureInPictureParams (API 26+) -> SDK_INT >= 26 guard!")
+
+    # A10. Um0.1.smali: guard API 21 BluetoothAdapter.getBluetoothLeScanner() with SDK_INT >= 21
+    um0_smali = os.path.join(SMALI_ROOT, "smali", "Um0.1.smali")
+    if os.path.exists(um0_smali):
+        t = open(um0_smali, "r", encoding="utf-8").read()
+        old = "    iget-object v1, v0, Lorg/chromium/device/bluetooth/wrapper/BluetoothAdapterWrapper;->a:Landroid/bluetooth/BluetoothAdapter;"
+        if old in t and ":cond_ics_ble_ok" not in t:
+            rep = (
+                "    sget v1, Landroid/os/Build$VERSION;->SDK_INT:I\n"
+                "    const/16 v2, 0x15\n"
+                "    if-ge v1, v2, :cond_ics_ble_ok\n"
+                "    goto :goto_0\n"
+                "    :cond_ics_ble_ok\n"
+                + old
+            )
+            open(um0_smali, "w", encoding="utf-8").write(t.replace(old, rep, 1))
+            print("  Patched Um0.1.smali getBluetoothLeScanner() (API 21+) -> SDK_INT >= 21 guard!")
+
+    # A11. N91.smali & U91.smali: guard API 24 AudioTrack OnRoutingChangedListener with SDK_INT >= 24
+    n91_smali = os.path.join(SMALI_ROOT, "smali_classes6", "N91.smali")
+    if os.path.exists(n91_smali):
+        t = open(n91_smali, "r", encoding="utf-8").read()
+        old = "    new-instance p2, LP91;"
+        if old in t and ":cond_ics_audiorouting_ok" not in t:
+            rep = (
+                "    sget v0, Landroid/os/Build$VERSION;->SDK_INT:I\n"
+                "    add-int/lit8 v0, v0, -0x18\n"
+                "    if-gez v0, :cond_ics_audiorouting_ok\n"
+                "    return-void\n"
+                "    :cond_ics_audiorouting_ok\n"
+                + old
+            )
+            open(n91_smali, "w", encoding="utf-8").write(t.replace(old, rep, 1))
+            print("  Patched N91.smali AudioTrack.addOnRoutingChangedListener -> SDK_INT >= 24 guard!")
+
+    u91_smali = os.path.join(SMALI_ROOT, "smali_classes6", "U91.smali")
+    if os.path.exists(u91_smali):
+        t = open(u91_smali, "r", encoding="utf-8").read()
+        if ":cond_ics_skip_routing" not in t:
+            nt = re.sub(
+                r"(    check-cast v6, Landroid/media/AudioRouting\$OnRoutingChangedListener;\s+(?:\.line \d+\s+)*invoke-virtual \{v6\}, Ljava/lang/Object;->getClass\(\)Ljava/lang/Class;\s+(?:\.line \d+\s+)*invoke-virtual \{v5, v6\}, Landroid/media/AudioTrack;->removeOnRoutingChangedListener\(Landroid/media/AudioRouting\$OnRoutingChangedListener;\)V)",
+                "    if-eqz v6, :cond_ics_skip_routing\n\\1\n    :cond_ics_skip_routing",
+                t,
+                count=1,
+            )
+            if nt != t:
+                open(u91_smali, "w", encoding="utf-8").write(nt)
+                print("  Patched U91.smali AudioTrack.removeOnRoutingChangedListener -> null/API 24 guard!")
+
+    # =========================================================================
+    # Material 3 Settings Containment UI hooks (GF4, LF4, DF4)
+    # =========================================================================
+    gf4_smali = os.path.join(SMALI_ROOT, "smali_classes5", "GF4.smali")
+    if os.path.exists(gf4_smali):
+        t = open(gf4_smali, "r", encoding="utf-8").read()
+        old = "    iput-object p1, p0, LGF4;->G0:Landroidx/recyclerview/widget/RecyclerView;"
+        if old in t and "styleSettingsRecyclerView" not in t:
+            rep = old + "\n    invoke-static {p1}, Lj$/AndroidIcsCompat;->styleSettingsRecyclerView(Landroid/view/View;)V"
+            open(gf4_smali, "w", encoding="utf-8").write(t.replace(old, rep, 1))
+            print("  Patched GF4.z1() -> AndroidIcsCompat.styleSettingsRecyclerView()!")
+
+    lf4_smali = os.path.join(SMALI_ROOT, "smali_classes5", "LF4.smali")
+    if os.path.exists(lf4_smali):
+        t = open(lf4_smali, "r", encoding="utf-8").read()
+        if "styleSettingsPreferenceRow" not in t:
+            nt = re.sub(
+                r"(\.method public final A\(LFY4;I\)V\s+\.locals )4(\s+[\s\S]*?)(    invoke-virtual \{p2, p1\}, Landroidx/preference/Preference;->v\(LQF4;\)V)",
+                r"\g<1>5\n    move v4, p2\g<2>\g<3>\n\n    iget-object v0, p1, LFY4;->E:Landroid/view/View;\n    iget-object v1, p0, LLF4;->J:Ljava/util/ArrayList;\n    invoke-static {v0, v4, v1}, Lj$/AndroidIcsCompat;->styleSettingsPreferenceRow(Landroid/view/View;ILjava/util/List;)V",
+                t,
+                count=1,
+            )
+            if nt != t:
+                open(lf4_smali, "w", encoding="utf-8").write(nt)
+                print("  Patched LF4.A() -> AndroidIcsCompat.styleSettingsPreferenceRow() (M3 rounded cards)!")
+
+    df4_smali = os.path.join(SMALI_ROOT, "smali_classes5", "DF4.smali")
+    if os.path.exists(df4_smali):
+        t = open(df4_smali, "r", encoding="utf-8").read()
+        nt = t
+        if "getSettingsItemOffsets" not in nt:
+            nt = re.sub(
+                r"\.method public final f\(Landroid/graphics/Rect;Landroid/view/View;Landroidx/recyclerview/widget/RecyclerView;LCY4;\)V[\s\S]*?\.end method",
+                (
+                    ".method public final f(Landroid/graphics/Rect;Landroid/view/View;Landroidx/recyclerview/widget/RecyclerView;LCY4;)V\n"
+                    "    .locals 2\n\n"
+                    "    iget-object v0, p3, Landroidx/recyclerview/widget/RecyclerView;->Q:LcY4;\n"
+                    "    instance-of v1, v0, LLF4;\n"
+                    "    if-eqz v1, :cond_ics_div_fb\n"
+                    "    check-cast v0, LLF4;\n"
+                    "    iget-object v0, v0, LLF4;->J:Ljava/util/ArrayList;\n"
+                    "    invoke-static {p2}, Landroidx/recyclerview/widget/RecyclerView;->N(Landroid/view/View;)I\n"
+                    "    move-result v1\n"
+                    "    invoke-static {p1, p2, v1, v0}, Lj$/AndroidIcsCompat;->getSettingsItemOffsets(Landroid/graphics/Rect;Landroid/view/View;ILjava/util/List;)V\n"
+                    "    return-void\n\n"
+                    "    :cond_ics_div_fb\n"
+                    "    invoke-virtual {p0, p2, p3}, LDF4;->i(Landroid/view/View;Landroidx/recyclerview/widget/RecyclerView;)Z\n"
+                    "    move-result p2\n"
+                    "    if-eqz p2, :cond_0\n"
+                    "    iget p2, p0, LDF4;->F:I\n"
+                    "    iput p2, p1, Landroid/graphics/Rect;->bottom:I\n"
+                    "    :cond_0\n"
+                    "    return-void\n"
+                    ".end method"
+                ),
+                nt,
+                count=1,
+            )
+        if ":cond_ics_div_orig" not in nt:
+            old_h = ".method public final h(Landroid/graphics/Canvas;Landroidx/recyclerview/widget/RecyclerView;)V\n    .locals 7\n"
+            if old_h in nt:
+                nt = nt.replace(
+                    old_h,
+                    old_h
+                    + "\n    iget-object v0, p2, Landroidx/recyclerview/widget/RecyclerView;->Q:LcY4;\n"
+                    + "    instance-of v0, v0, LLF4;\n"
+                    + "    if-eqz v0, :cond_ics_div_orig\n"
+                    + "    return-void\n"
+                    + "    :cond_ics_div_orig\n",
+                    1,
+                )
+        if nt != t:
+            open(df4_smali, "w", encoding="utf-8").write(nt)
+            print("  Patched DF4.f() & DF4.h() -> Material 3 Settings Containment card spacing & zero boxy dividers!")
+
+    # Also suppress Chrome's PaddedItemDecorationWithDivider (k74.smali) full-width horizontal lines on LLF4 Settings lists!
+    k74_smali = os.path.join(SMALI_ROOT, "smali_classes5", "k74.smali")
+    if os.path.exists(k74_smali):
+        t = open(k74_smali, "r", encoding="utf-8").read()
+        nt = t
+        if ":cond_ics_k74_orig" not in nt:
+            old_g = ".method public final g(Landroid/graphics/Canvas;Landroidx/recyclerview/widget/RecyclerView;)V\n    .locals 11\n"
+            if old_g in nt:
+                nt = nt.replace(
+                    old_g,
+                    old_g
+                    + "\n    iget-object v0, p2, Landroidx/recyclerview/widget/RecyclerView;->Q:LcY4;\n"
+                    + "    instance-of v0, v0, LLF4;\n"
+                    + "    if-eqz v0, :cond_ics_k74_orig\n"
+                    + "    return-void\n"
+                    + "    :cond_ics_k74_orig\n",
+                    1,
+                )
+        if ":cond_ics_k74_f_orig" not in nt:
+            old_f_div = "    invoke-virtual {p0, p2, p3}, Lk74;->i(Landroid/view/View;Landroidx/recyclerview/widget/RecyclerView;)Z"
+            if old_f_div in nt:
+                nt = nt.replace(
+                    old_f_div,
+                    "    iget-object p4, p3, Landroidx/recyclerview/widget/RecyclerView;->Q:LcY4;\n"
+                    + "    instance-of p4, p4, LLF4;\n"
+                    + "    if-eqz p4, :cond_ics_k74_f_orig\n"
+                    + "    return-void\n"
+                    + "    :cond_ics_k74_f_orig\n"
+                    + old_f_div,
+                    1,
+                )
+        if nt != t:
+            open(k74_smali, "w", encoding="utf-8").write(nt)
+            print("  Patched k74.f() & k74.g() (PaddedItemDecorationWithDivider) -> zero edge-to-edge dividers on Settings cards!")
 
     # Assemble DEX 035 via apktool b
     print("=== Step 2: Assembling DEX 035 (apiLevel=15) via apktool b ===")

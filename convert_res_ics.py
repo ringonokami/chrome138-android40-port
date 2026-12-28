@@ -30,11 +30,11 @@ from concurrent.futures import ThreadPoolExecutor
 from PIL import Image
 
 PROJ = r"."
-ORIG_APK = r"input/chrome_138_x86.apk"
+ORIG_APK = r"input\com.android.chrome_138.0.7204.180-720418026_minAPI26_maxAPI28(x86)(nodpi)_apkmirror.com.apk"
 RES_OUT = os.path.join(PROJ, "res_out")
 for _a in sys.argv[1:]:
     if _a == "--arm":
-        ORIG_APK = r"input/chrome_138_armeabi-v7a.apk"
+        ORIG_APK = r"input\com.android.chrome_138.0.7204.179-720417920_minAPI26_maxAPI28(armeabi-v7a)(nodpi)_apkmirror.com.apk"
         RES_OUT = os.path.join(PROJ, "res_out_arm")
     elif _a.startswith("--apk="):
         ORIG_APK = _a.split("=", 1)[1]
@@ -44,7 +44,7 @@ JAVA = r"java"
 JAVAC = r"javac"
 AAPT = r"<ANDROID_SDK>/build-tools/28.0.3/aapt"
 ANDROID_19 = r"<ANDROID_SDK>/platforms/android-15/android.jar"
-ANDROID_23 = r"<ANDROID_SDK>/platforms/android-23/android.jar"
+ANDROID_23 = r"<ANDROID_SDK>\platforms\android-23\android.jar"
 
 VECTOR_RASTERIZER_JAVA = r'''
 import java.awt.*;
@@ -566,9 +566,11 @@ def parse_arsc_res_maps(arsc: bytes):
                     tid = arsc[ppos + 8]
                     ecnt, estart = struct.unpack_from("<II", arsc, ppos + 12)
                     cfg_sz = struct.unpack_from("<I", arsc, ppos + 20)[0]
-                    sdk = struct.unpack_from("<H", arsc, ppos + 24)[0] if cfg_sz >= 26 else 0
-                    # Check night mode (uiMode byte at config offset 32+1? skip night overrides so light theme colors win!)
-                    ui_mode = arsc[ppos + 20 + 33] if cfg_sz >= 34 else 0
+                    # ResTable_config starts at ppos + 20:
+                    #   +24 (ppos + 44): uint16 sdkVersion
+                    #   +29 (ppos + 49): uint8  uiMode (bits 4..5: 0x10=notnight, 0x20=night)
+                    sdk = struct.unpack_from("<H", arsc, ppos + 44)[0] if cfg_sz >= 26 else 0
+                    ui_mode = arsc[ppos + 49] if cfg_sz >= 30 else 0
                     is_night = (ui_mode & 0x30) == 0x20
                     if sdk <= 15 and not is_night:
                         offs = struct.unpack_from(f"<{ecnt}I", arsc, ppos + phs)
@@ -678,8 +680,8 @@ def build_theme_attr_map(arsc: bytes, color_map: dict):
                     tid = arsc[ppos + 8]
                     ecnt, estart = struct.unpack_from("<II", arsc, ppos + 12)
                     cfg_sz = struct.unpack_from("<I", arsc, ppos + 20)[0]
-                    sdk = struct.unpack_from("<H", arsc, ppos + 24)[0] if cfg_sz >= 26 else 0
-                    ui_mode = arsc[ppos + 20 + 33] if cfg_sz >= 34 else 0
+                    sdk = struct.unpack_from("<H", arsc, ppos + 44)[0] if cfg_sz >= 26 else 0
+                    ui_mode = arsc[ppos + 49] if cfg_sz >= 30 else 0
                     is_night = (ui_mode & 0x30) == 0x20
                     if sdk <= 15 and not is_night:
                         offs = struct.unpack_from(f"<{ecnt}I", arsc, ppos + phs)
@@ -768,6 +770,7 @@ def build_theme_attr_map(arsc: bytes, color_map: dict):
         0x01010429: (0x1c, 0xFF5F6368),  # colorControlNormal
         0x0101042a: (0x1c, 0xFF1A73E8),  # colorControlActivated
         0x0101042c: (0x1c, 0x1F000000),  # colorControlHighlight
+        0x01010432: (0x01, 0x7f15064e),  # textAppearanceListItemSecondary -> TextAppearance.TextMedium.Secondary
         0x01010433: (0x1c, 0xFF1A73E8),  # colorPrimary
         0x01010434: (0x1c, 0xFF174EA6),  # colorPrimaryDark
         0x01010435: (0x1c, 0xFF1A73E8),  # colorAccent
@@ -875,6 +878,7 @@ FW_ATTR_FIX = {
     0x0101042a: (0x1c, 0xFF1A73E8),  # colorControlActivated
     0x0101042b: (0x1c, 0xFFDADCE0),  # colorButtonNormal
     0x0101042c: (0x1c, 0x1F000000),  # colorControlHighlight
+    0x01010432: (0x01, 0x7f15064e),  # textAppearanceListItemSecondary -> TextAppearance.TextMedium.Secondary
     0x01010433: (0x1c, 0xFF1A73E8),  # colorPrimary
     0x01010434: (0x1c, 0xFF174EA6),  # colorPrimaryDark
     0x01010435: (0x1c, 0xFF1A73E8),  # colorAccent
@@ -2231,13 +2235,14 @@ def main():
                     if pcs <= 0:
                         break
                     if pct == 0x0201:
+                        tid = arsc[ppos + 8]
                         ecnt, estart = struct.unpack_from("<II", arsc, ppos + 12)
                         cfg_sz = struct.unpack_from("<I", arsc, ppos + 20)[0]
-                        sdk = struct.unpack_from("<H", arsc, ppos + 24)[0] if cfg_sz >= 26 else 0
+                        sdk = struct.unpack_from("<H", arsc, ppos + 44)[0] if cfg_sz >= 26 else 0
                         if sdk <= 15:
                             offs = struct.unpack_from(f"<{ecnt}I", arsc, ppos + phs)
                             base = ppos + estart
-                            for o in offs:
+                            for eid, o in enumerate(offs):
                                 if o == 0xffffffff:
                                     continue
                                 ep = base + o
@@ -2246,6 +2251,11 @@ def main():
                                     parent, _ = struct.unpack_from("<II", arsc, ep + 8)
                                     if parent in style_remap:
                                         struct.pack_into("<I", arsc, ep + 8, style_remap[parent])
+                                        remapped_cnt += 1
+                                    elif tid == 0x15 and eid == 0x02e5 and parent == 0:
+                                        # Theme.Chromium.PreferenceThemeOverlay -> inherit PreferenceThemeOverlay.v14.Material
+                                        # so PreferenceCategory uses Material layout instead of Holo ALL-CAPS box!
+                                        struct.pack_into("<I", arsc, ep + 8, 0x7f1502e8)
                                         remapped_cnt += 1
                     ppos += pcs
             pos += cs
