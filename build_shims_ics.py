@@ -2024,8 +2024,9 @@ void *eglGetProcAddress(const char *procname) {
         if (strcmp(procname, "eglQueryString") == 0) return (void *)eglQueryString;
         if (strcmp(procname, "eglChooseConfig") == 0) return (void *)eglChooseConfig;
         if (block_gles3() && procname[0] == 'g' && procname[1] == 'l') {
+            /* Do NOT call dlsym(RTLD_DEFAULT, ...): on Android 4.4 KitKat linker,
+               RTLD_DEFAULT scans soinfo entries with nbucket==0 -> SIGFPE divide-by-zero! */
             void *sym = g_real_gles2 ? dlsym(g_real_gles2, procname) : NULL;
-            if (!sym) sym = dlsym(RTLD_DEFAULT, procname);
             if (sym) return sym;
             if (!ends_with(procname, "OES") && !ends_with(procname, "EXT") &&
                 !ends_with(procname, "KHR") && !ends_with(procname, "NV") &&

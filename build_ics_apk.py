@@ -392,6 +392,9 @@ ICS_METHOD_MAP = {
     ("Landroid/view/ViewTreeObserver;", "removeOnGlobalLayoutListener(Landroid/view/ViewTreeObserver$OnGlobalLayoutListener;)V"): "removeOnGlobalLayoutListener(Landroid/view/ViewTreeObserver;Landroid/view/ViewTreeObserver$OnGlobalLayoutListener;)V",
     ("Landroid/view/ViewTreeObserver;", "removeOnWindowFocusChangeListener(Lj$/view/OnWindowFocusChangeListener;)V"): "removeOnWindowFocusChangeListener(Landroid/view/ViewTreeObserver;Lj$/view/OnWindowFocusChangeListener;)V",
     ("Landroid/view/Window;", "setLocalFocus(ZZ)V"): "setLocalFocus(Landroid/view/Window;ZZ)V",
+    ("Landroid/view/Window;", "addFlags(I)V"): "windowAddFlags(Landroid/view/Window;I)V",
+    ("Landroid/view/Window;", "setFlags(II)V"): "windowSetFlags(Landroid/view/Window;II)V",
+    ("Landroid/view/Window;", "clearFlags(I)V"): "windowClearFlags(Landroid/view/Window;I)V",
 
     # Accessibility
     ("Landroid/view/accessibility/AccessibilityEvent;", "getContentChangeTypes()I"): "getContentChangeTypes(Landroid/view/accessibility/AccessibilityEvent;)I",
@@ -1180,6 +1183,46 @@ def main():
         if zy_new != zy_txt:
             open(zy_smali, "w", encoding="utf-8").write(zy_new)
             print("  Patched zY.smali (strip BIND_EXTERNAL_SERVICE & bindIsolatedService -> fixes Android 7.0+ crash)!")
+
+    # 1b) Guard ALL Window.addFlags / setFlags / clearFlags calls (even in --quick mode):
+    #     Strips API 21+ FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS (0x80000000) on API < 21, which OEM Android 4.4
+    #     ROMs (HTC/LG/CM11) repurpose as FLAG_PREVENT_POWER_KEY -> SecurityException: PREVENT_POWER_KEY!
+    win_flag_files = 0
+    for sub in SUBDIRS:
+        sub_root = os.path.join(SMALI_ROOT, sub)
+        if not os.path.isdir(sub_root):
+            continue
+        for dp, _, fns in os.walk(sub_root):
+            if "j$" in dp.split(os.sep):
+                continue
+            for fn in fns:
+                if not fn.endswith(".smali"):
+                    continue
+                fp = os.path.join(dp, fn)
+                wt = open(fp, "r", encoding="utf-8").read()
+                if "Landroid/view/Window;->" not in wt:
+                    continue
+                wn = wt
+                wn = re.sub(
+                    r"invoke-virtual(/range)?(\s+\{[^}]+\}),\s*Landroid/view/Window;->addFlags\(I\)V",
+                    r"invoke-static\1\2, Lj$/AndroidIcsCompat;->windowAddFlags(Landroid/view/Window;I)V",
+                    wn,
+                )
+                wn = re.sub(
+                    r"invoke-virtual(/range)?(\s+\{[^}]+\}),\s*Landroid/view/Window;->setFlags\(II\)V",
+                    r"invoke-static\1\2, Lj$/AndroidIcsCompat;->windowSetFlags(Landroid/view/Window;II)V",
+                    wn,
+                )
+                wn = re.sub(
+                    r"invoke-virtual(/range)?(\s+\{[^}]+\}),\s*Landroid/view/Window;->clearFlags\(I\)V",
+                    r"invoke-static\1\2, Lj$/AndroidIcsCompat;->windowClearFlags(Landroid/view/Window;I)V",
+                    wn,
+                )
+                if wn != wt:
+                    open(fp, "w", encoding="utf-8").write(wn)
+                    win_flag_files += 1
+    if win_flag_files:
+        print(f"  Guarded Window.addFlags/setFlags/clearFlags in {win_flag_files} smali files (fixes OEM PREVENT_POWER_KEY crash)!")
 
     # 2) AppCompatSpinner.smali: replace unguarded API 23 android.widget.ThemedSpinnerAdapter with
     #    AndroidIcsCompat.applySpinnerAdapterTheme() -> fixes DownloadLocationCustomView crash on Download!

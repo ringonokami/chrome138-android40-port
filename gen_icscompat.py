@@ -3276,8 +3276,69 @@ public final class AndroidIcsCompat {
     }
     public static String getCreatorPackage(PendingIntent pi) { return pi != null ? pi.getTargetPackage() : null; }
     public static boolean isDeviceOwnerApp(DevicePolicyManager dpm, String pkg) { return false; }
-    public static Bundle getAppWidgetOptions(AppWidgetManager m, int id) { return new Bundle(); }
+    private static volatile boolean sAwmOptsInit;
+    private static java.lang.reflect.Method sAwmGetOpts;
+    public static Bundle getAppWidgetOptions(AppWidgetManager m, int id) {
+        Bundle b = null;
+        if (m != null && Build.VERSION.SDK_INT >= 16) {
+            if (!sAwmOptsInit) {
+                try {
+                    sAwmGetOpts = AppWidgetManager.class.getMethod("getAppWidgetOptions", int.class);
+                } catch (Throwable ignored) {}
+                sAwmOptsInit = true;
+            }
+            if (sAwmGetOpts != null) {
+                try { b = (Bundle) sAwmGetOpts.invoke(m, Integer.valueOf(id)); } catch (Throwable ignored) {}
+            }
+        }
+        if (b == null) b = new Bundle();
+        if (b.getInt("appWidgetMinWidth", 0) <= 0 && b.getInt("appWidgetMaxWidth", 0) <= 0) {
+            b.putInt("appWidgetMinWidth", 260);
+            b.putInt("appWidgetMaxWidth", 320);
+            b.putInt("appWidgetMinHeight", 60);
+            b.putInt("appWidgetMaxHeight", 110);
+        }
+        return b;
+    }
     public static void onAppWidgetOptionsChanged(AppWidgetProvider p, Context c, AppWidgetManager m, int id, Bundle o) {}
+
+    public static void windowAddFlags(Window w, int flags) {
+        if (w == null) return;
+        if (Build.VERSION.SDK_INT < 21) {
+            // 0x80000000 = FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS (API 21+), repurposed by HTC/LG/CM11 4.4 ROMs
+            // as FLAG_PREVENT_POWER_KEY -> throws SecurityException (android.permission.PREVENT_POWER_KEY)!
+            flags &= ~0x80000000;
+            if (Build.VERSION.SDK_INT < 19) {
+                flags &= ~(0x04000000 | 0x08000000);
+            }
+            if (flags == 0) return;
+        }
+        try { w.addFlags(flags); } catch (SecurityException ignored) {}
+    }
+    public static void windowSetFlags(Window w, int flags, int mask) {
+        if (w == null) return;
+        if (Build.VERSION.SDK_INT < 21) {
+            flags &= ~0x80000000;
+            mask  &= ~0x80000000;
+            if (Build.VERSION.SDK_INT < 19) {
+                flags &= ~(0x04000000 | 0x08000000);
+                mask  &= ~(0x04000000 | 0x08000000);
+            }
+            if (mask == 0) return;
+        }
+        try { w.setFlags(flags, mask); } catch (SecurityException ignored) {}
+    }
+    public static void windowClearFlags(Window w, int flags) {
+        if (w == null) return;
+        if (Build.VERSION.SDK_INT < 21) {
+            flags &= ~0x80000000;
+            if (Build.VERSION.SDK_INT < 19) {
+                flags &= ~(0x04000000 | 0x08000000);
+            }
+            if (flags == 0) return;
+        }
+        try { w.clearFlags(flags); } catch (SecurityException ignored) {}
+    }
     public static int getType(BluetoothDevice d) { return 0; }
 
     // --- Content / ClipData / Context / Intent / Configuration / SQLite ---
@@ -3752,7 +3813,22 @@ public final class AndroidIcsCompat {
         if (pw != null) pw.showAsDropDown(anchor, xoff, yoff);
     }
     public static void removeRule(RelativeLayout.LayoutParams lp, int verb) { if (lp != null) lp.addRule(verb, 0); }
-    public static RemoteViews newRemoteViews(RemoteViews land, RemoteViews port) { return port != null ? port : land; }
+    private static volatile boolean sRvDualInit;
+    private static java.lang.reflect.Constructor<RemoteViews> sRvDualCtor;
+    public static RemoteViews newRemoteViews(RemoteViews land, RemoteViews port) {
+        if (Build.VERSION.SDK_INT >= 16 && land != null && port != null) {
+            if (!sRvDualInit) {
+                try {
+                    sRvDualCtor = RemoteViews.class.getConstructor(RemoteViews.class, RemoteViews.class);
+                } catch (Throwable ignored) {}
+                sRvDualInit = true;
+            }
+            if (sRvDualCtor != null) {
+                try { return sRvDualCtor.newInstance(land, port); } catch (Throwable ignored) {}
+            }
+        }
+        return port != null ? port : land;
+    }
     public static void setViewPadding(RemoteViews rv, int id, int l, int t, int r, int b) {}
     public static int getDropDownHorizontalOffset(Spinner s) { return 0; }
     public static int getDropDownVerticalOffset(Spinner s) { return 0; }
