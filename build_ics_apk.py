@@ -1708,9 +1708,8 @@ def main():
                 open(lu_smali, "w", encoding="utf-8").write(lun)
                 print("  Patched LocaleUtils.getDefaultLocaleListString() API 21 Locale$Builder -> AndroidIcsCompat!")
 
-    # Patch VideoCaptureFactory (API < 21 has no android.hardware.camera2.CameraManager!):
-    #  (a) getNumberOfCameras(): use legacy android.hardware.Camera.getNumberOfCameras() when SDK_INT < 21!
-    #  (b) isLegacyOrDeprecatedDevice(I): return true when SDK_INT < 21 so Chrome uses legacy Camera (LsZ6)!
+    # Patch VideoCaptureFactory: always use legacy Camera1 (LsZ6) so API < 21 lacks camera2 AND API 21-25
+    # avoids Camera2 StreamConfigurationMap.getOutputSizes()[Lj$/util/Size; NoSuchMethodError!
     vcf_smali = os.path.join(SMALI_ROOT, "smali", "org", "chromium", "media", "VideoCaptureFactory.smali")
     if os.path.exists(vcf_smali):
         vcft = open(vcf_smali, "r", encoding="utf-8").read()
@@ -1718,20 +1717,28 @@ def main():
         if "getLegacyNumberOfCameras" not in vcfn:
             vcfn = re.sub(
                 r"(\.method public static getNumberOfCameras\(\)I\s+\.locals \d+\s+)",
-                r"\1    sget v0, Landroid/os/Build$VERSION;->SDK_INT:I\n    const/16 v1, 0x15\n    if-ge v0, v1, :cond_ics_cam2_num\n    invoke-static {}, Lj$/AndroidIcsCompat;->getLegacyNumberOfCameras()I\n    move-result v0\n    return v0\n    :cond_ics_cam2_num\n",
+                r"\1    sget v0, Landroid/os/Build$VERSION;->SDK_INT:I\n    const/16 v1, 0x7f\n    if-ge v0, v1, :cond_ics_cam2_num\n    invoke-static {}, Lj$/AndroidIcsCompat;->getLegacyNumberOfCameras()I\n    move-result v0\n    return v0\n    :cond_ics_cam2_num\n",
                 vcfn,
                 count=1,
             )
         if ":cond_ics_cam2_leg" not in vcfn:
             vcfn = re.sub(
                 r"\.method public static isLegacyOrDeprecatedDevice\(I\)Z\s+\.locals \d+\s+",
-                ".method public static isLegacyOrDeprecatedDevice(I)Z\n    .locals 2\n    sget v0, Landroid/os/Build$VERSION;->SDK_INT:I\n    const/16 v1, 0x15\n    if-ge v0, v1, :cond_ics_cam2_leg\n    const/4 v0, 0x1\n    return v0\n    :cond_ics_cam2_leg\n",
+                ".method public static isLegacyOrDeprecatedDevice(I)Z\n    .locals 2\n    sget v0, Landroid/os/Build$VERSION;->SDK_INT:I\n    const/16 v1, 0x7f\n    if-ge v0, v1, :cond_ics_cam2_leg\n    const/4 v0, 0x1\n    return v0\n    :cond_ics_cam2_leg\n",
                 vcfn,
                 count=1,
             )
+        # Upgrade existing API-21 threshold -> 0x7f (all Android versions use safe Camera1 without Lj$/util/Size crash)
+        vcfn = vcfn.replace(
+            "    const/16 v1, 0x15\n    if-ge v0, v1, :cond_ics_cam2_num",
+            "    const/16 v1, 0x7f\n    if-ge v0, v1, :cond_ics_cam2_num",
+        ).replace(
+            "    const/16 v1, 0x15\n    if-ge v0, v1, :cond_ics_cam2_leg",
+            "    const/16 v1, 0x7f\n    if-ge v0, v1, :cond_ics_cam2_leg",
+        )
         if vcfn != vcft:
             open(vcf_smali, "w", encoding="utf-8").write(vcfn)
-            print("  Patched VideoCaptureFactory (getNumberOfCameras + isLegacyOrDeprecatedDevice) for API < 21 legacy Camera!")
+            print("  Patched VideoCaptureFactory (getNumberOfCameras + isLegacyOrDeprecatedDevice) -> safe Camera1 across Android 4.0-7.1!")
 
     # Patch MidiManagerAndroid.<init>: guard API 23 android.media.midi.MidiManager check-cast!
     midi_smali = os.path.join(SMALI_ROOT, "smali", "org", "chromium", "midi", "MidiManagerAndroid.smali")
@@ -2981,22 +2988,66 @@ def main():
             open(um0_smali, "w", encoding="utf-8").write(t.replace(old, rep, 1))
             print("  Patched Um0.1.smali getBluetoothLeScanner() (API 21+) -> SDK_INT >= 21 guard!")
 
-    # A11. N91.smali & U91.smali: guard API 24 AudioTrack OnRoutingChangedListener with SDK_INT >= 24
+    # A11. N91.smali & U91.smali: guard AudioTrack OnRoutingChangedListener with SDK_INT >= 26
+    #      (API 24-25 also avoids LP91 AudioRouting.getRoutedDevice()Lj$/media/AudioDeviceInfo; NoSuchMethodError!)
     n91_smali = os.path.join(SMALI_ROOT, "smali_classes6", "N91.smali")
     if os.path.exists(n91_smali):
         t = open(n91_smali, "r", encoding="utf-8").read()
+        nt = t
         old = "    new-instance p2, LP91;"
-        if old in t and ":cond_ics_audiorouting_ok" not in t:
+        if old in nt and ":cond_ics_audiorouting_ok" not in nt:
             rep = (
                 "    sget v0, Landroid/os/Build$VERSION;->SDK_INT:I\n"
-                "    add-int/lit8 v0, v0, -0x18\n"
+                "    add-int/lit8 v0, v0, -0x1a\n"
                 "    if-gez v0, :cond_ics_audiorouting_ok\n"
                 "    return-void\n"
                 "    :cond_ics_audiorouting_ok\n"
                 + old
             )
-            open(n91_smali, "w", encoding="utf-8").write(t.replace(old, rep, 1))
-            print("  Patched N91.smali AudioTrack.addOnRoutingChangedListener -> SDK_INT >= 24 guard!")
+            nt = nt.replace(old, rep, 1)
+        nt = nt.replace(
+            "    add-int/lit8 v0, v0, -0x18\n    if-gez v0, :cond_ics_audiorouting_ok",
+            "    add-int/lit8 v0, v0, -0x1a\n    if-gez v0, :cond_ics_audiorouting_ok",
+        )
+        if nt != t:
+            open(n91_smali, "w", encoding="utf-8").write(nt)
+            print("  Patched N91.smali AudioTrack.addOnRoutingChangedListener -> SDK_INT >= 26 guard!")
+
+    # A12. fm0.2.smali (ChromeBaseAppCompatActivity.P1 / onConfigurationChanged):
+    #      Configuration.colorMode is API 26+ -> instant FATAL NoSuchFieldError on EVERY screen rotation on Android 4.0-7.1!
+    fm0_smali = os.path.join(SMALI_ROOT, "smali_classes5", "fm0.2.smali")
+    if os.path.exists(fm0_smali):
+        t = open(fm0_smali, "r", encoding="utf-8").read()
+        old = "    iget v0, p1, Landroid/content/res/Configuration;->colorMode:I"
+        if old in t and "const/16 v2, 0x1a\n    if-lt v0, v2, :cond_9" not in t:
+            rep = (
+                "    sget v0, Landroid/os/Build$VERSION;->SDK_INT:I\n"
+                "    const/16 v2, 0x1a\n"
+                "    if-lt v0, v2, :cond_9\n"
+                + old
+            )
+            open(fm0_smali, "w", encoding="utf-8").write(t.replace(old, rep, 1))
+            print("  Patched fm0.2.smali Configuration.colorMode (API 26+) -> fixes screen rotation crash on Android 4.0-7.1!")
+
+    # A13. Bl1.1.smali: Notification.audioAttributes:Lj$/media/AudioAttributes; -> nop (fixes notification NoSuchFieldError!)
+    bl1_smali = os.path.join(SMALI_ROOT, "smali_classes5", "Bl1.1.smali")
+    if os.path.exists(bl1_smali):
+        t = open(bl1_smali, "r", encoding="utf-8").read()
+        old = "    iput-object v3, v2, Landroid/app/Notification;->audioAttributes:Lj$/media/AudioAttributes;"
+        if old in t:
+            open(bl1_smali, "w", encoding="utf-8").write(t.replace(old, "    nop"))
+            print("  Patched Bl1.1.smali Notification.audioAttributes NoSuchFieldError -> nop!")
+
+    # A14. Xt5.1.smali: Context.bindServiceAsUser(..., Lj$/os/UserHandle;) -> standard Context.bindService()
+    xt5_smali = os.path.join(SMALI_ROOT, "smali_classes6", "Xt5.1.smali")
+    if os.path.exists(xt5_smali):
+        t = open(xt5_smali, "r", encoding="utf-8").read()
+        old = "    invoke-virtual {p0, p1, p2, p3, p4}, Landroid/content/Context;->bindServiceAsUser(Landroid/content/Intent;Landroid/content/ServiceConnection;ILj$/os/UserHandle;)Z"
+        if old in t:
+            open(xt5_smali, "w", encoding="utf-8").write(
+                t.replace(old, "    invoke-virtual {p0, p1, p2, p3}, Landroid/content/Context;->bindService(Landroid/content/Intent;Landroid/content/ServiceConnection;I)Z")
+            )
+            print("  Patched Xt5.1.smali bindServiceAsUser(Lj$/os/UserHandle) -> Context.bindService()!")
 
     u91_smali = os.path.join(SMALI_ROOT, "smali_classes6", "U91.smali")
     if os.path.exists(u91_smali):
