@@ -2375,6 +2375,7 @@ public final class IcsMediaConfig {
             mediaCacheFlag,
             "--disable-features=BackForwardCache,UseWritePixelsYUV,UseAAudioDriver,UseAAudioInput,FeedInteractiveRefresh,InterestFeedV2Autoplay,SpareRendererForSitePerProcess,AndroidWarmUpSpareRendererWithTimeout,Prerender2,Prerender2InNewTab,NoStatePrefetch,PreconnectToSearch,NavigationPredictor,SearchPrefetchServicePrefetching,SearchNavigationPrefetch,LoadingPredictorUseOptimizationGuide,LCPPAutoPreconnectLcpOrigin,OptimizationHints,OptimizationGuideModelDownloading,OptimizationGuideOnDeviceModel,OptimizationGuideFetching,PageEntitiesPageContentAnnotations,PageContentAnnotations,PaintPreviewShowOnStartup,SegmentationPlatform,PreloadMediaEngagementData,CommerceHintAndroid,CommerceMerchantViewer,ContextualPageActions,ShoppingList,PriceChangeModule,PriceInsights,TabResumptionModule,SafetyHub,SafetyHubMagicStack,MagicStackAndroid,Fledge,Topics,BrowsingTopics,AttributionReportingCrossAppWeb,BackgroundFetch,SpeculationRulesPrefetchFuture,AutofillServerCommunication,AutofillEnableAccountWalletStorage,LiveCaption,ReadAnything,ReadAloud,ReadAloudPlayback,LensStandalone,LensCameraAssistedSearch,WebFeed,HistoryEmbeddings,Compose,TabOrganization,AuxiliarySearchDonation,ContextualSearch,WebPayments,PrivacySandboxAdsAPIsOverride,PrivacySandboxSettings4,TrackingProtection3pcd,MediaRouter,CastMediaRouteProvider,DialMediaRouteProvider"
                 + (isDiscoverEnabled() ? "" : ",InterestFeedV2")
+                + (isYtBgPlayEnabled() ? ",PauseBackgroundMutedAudio" : "")
         };
         if (veryLowRam || Build.VERSION.SDK_INT < 19) {
             if (!list.contains("--enable-low-end-device-mode")) list.add("--enable-low-end-device-mode");
@@ -2660,9 +2661,319 @@ public final class IcsMediaConfig {
                 mAddPref.invoke(addTarget, sw);
                 android.util.Log.i("IcsMediaConfig", "Attached VP9/AV1 toggle (checked=" + checked + ")");
             }
+            // 6) YouTube Background Playback toggle (default ON; keeps YouTube playing on Home, screen off, or tab switch!)
+            {
+                Object sw = switchCls.getConstructor(Context.class).newInstance(ctx);
+                boolean checked = isYtBgPlayEnabled();
+                mSetKey.invoke(sw, "ics_yt_bg_play");
+                mSetTitle.invoke(sw, isJa ? "YouTube バックグラウンド再生" : "YouTube Background Playback");
+                mSetSummary.invoke(sw, isJa
+                    ? "ON: ホーム・画面オフ・他タブ切替時も YouTube の再生を継続 / OFF: 通常動作（即時反映）"
+                    : "ON: Keep YouTube playing in background, screen off, or other tabs / OFF: Default (instant)");
+                mSetEnabled.invoke(sw, Boolean.TRUE);
+                mSetChecked.invoke(sw, Boolean.valueOf(checked));
+                if (fOrder != null) { try { fOrder.setInt(sw, 1003); } catch (Throwable ignored) {} }
+                if (fListener != null && listenerCls != null) {
+                    try {
+                        Object proxy = Proxy.newProxyInstance(cl, new Class<?>[] { listenerCls }, new InvocationHandler() {
+                            @Override
+                            public Object invoke(Object p, Method m, Object[] args) {
+                                if (args != null && args.length >= 2 && args[1] instanceof Boolean) {
+                                    onYtBgPlayToggleChanged(ctx, ((Boolean) args[1]).booleanValue());
+                                }
+                                return Boolean.TRUE;
+                            }
+                        });
+                        fListener.set(sw, proxy);
+                    } catch (Throwable ignored) {}
+                }
+                mAddPref.invoke(addTarget, sw);
+                android.util.Log.i("IcsMediaConfig", "Attached YouTube Background Playback toggle (checked=" + checked + ")");
+            }
         } catch (Throwable t) {
             android.util.Log.w("IcsMediaConfig", "attachSettingsToggle failed", t);
         }
+    }
+
+    public static boolean isYtBgPlayEnabled() {
+        try {
+            if (sAppContext == null) return true;
+            return sAppContext.getSharedPreferences(PREFS_NAME, 0).getBoolean("ics_yt_bg_play_enabled", true);
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    public static void setYtBgPlayEnabled(Context ctx, boolean enabled) {
+        try {
+            Context c = ctx != null ? ctx.getApplicationContext() : sAppContext;
+            if (c != null) {
+                c.getSharedPreferences(PREFS_NAME, 0).edit().putBoolean("ics_yt_bg_play_enabled", enabled).commit();
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    public static void onYtBgPlayToggleChanged(Context ctx, boolean newVal) {
+        setYtBgPlayEnabled(ctx, newVal);
+        if (!newVal) {
+            synchronized (sYtStateLock) {
+                sYtBgHiddenMap.clear();
+            }
+            updateYtBgWakeLock(false);
+        }
+        boolean isJa = Locale.getDefault() != null && "ja".equals(Locale.getDefault().getLanguage());
+        String msg = isJa
+            ? (newVal ? "YouTube バックグラウンド再生を ON にしました"
+                      : "YouTube バックグラウンド再生を OFF にしました")
+            : (newVal ? "YouTube Background Playback enabled"
+                      : "YouTube Background Playback disabled");
+        try { Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show(); } catch (Throwable ignored) {}
+    }
+
+    // --- YouTube Background Playback runtime controller (WebContents visibility + safe javascript: shield + screen-off WakeLock) ---
+    private static volatile boolean sWcReflectInit = false;
+    private static Method sWcIsDestroyed, sWcGetVisUrl, sWcGetNav, sNavLoadUrl, sGurlGetHost, sGurlGetSpec;
+    private static java.lang.reflect.Constructor<?> sLoadUrlCtor;
+    private static final Object sYtStateLock = new Object();
+    private static final java.util.WeakHashMap<Object, String> sYtInjectedMap = new java.util.WeakHashMap<Object, String>();
+    private static final java.util.WeakHashMap<Object, Boolean> sYtPlayingMap = new java.util.WeakHashMap<Object, Boolean>();
+    private static final java.util.WeakHashMap<Object, Boolean> sYtBgHiddenMap = new java.util.WeakHashMap<Object, Boolean>();
+    private static android.os.PowerManager.WakeLock sYtBgWakeLock;
+    private static android.os.Handler sYtMainHandler;
+    private static final Runnable sYtReleaseWlRunnable = new Runnable() {
+        @Override
+        public void run() {
+            updateYtBgWakeLock(false);
+        }
+    };
+    private static final String YT_BG_JS_ENABLE =
+        "javascript:void((function(){"
+        + "window.__icsYtBgOn=true;"
+        + "if(window.__icsYtBgInit)return;"
+        + "window.__icsYtBgInit=true;"
+        + "try{"
+        + "var hd=Object.getOwnPropertyDescriptor(Document.prototype,'hidden');"
+        + "var vd=Object.getOwnPropertyDescriptor(Document.prototype,'visibilityState');"
+        + "var gH=function(){if(window.__icsYtBgOn)return false;if(hd&&hd.get)return hd.get.call(this);return false;};"
+        + "var gV=function(){if(window.__icsYtBgOn)return 'visible';if(vd&&vd.get)return vd.get.call(this);return 'visible';};"
+        + "Object.defineProperty(document,'hidden',{get:gH,configurable:true});"
+        + "Object.defineProperty(document,'webkitHidden',{get:gH,configurable:true});"
+        + "Object.defineProperty(document,'visibilityState',{get:gV,configurable:true});"
+        + "Object.defineProperty(document,'webkitVisibilityState',{get:gV,configurable:true});"
+        + "var hf=Document.prototype.hasFocus;"
+        + "Document.prototype.hasFocus=function(){if(window.__icsYtBgOn)return true;if(hf)return hf.call(this);return true;};"
+        + "}catch(e){}"
+        + "var blk=function(e){if(window.__icsYtBgOn){e.stopImmediatePropagation();}};"
+        + "var evs=['visibilitychange','webkitvisibilitychange','pagehide','freeze','blur'];"
+        + "for(var i=0;i<evs.length;i++){"
+        + "window.addEventListener(evs[i],blk,true);"
+        + "document.addEventListener(evs[i],blk,true);"
+        + "}"
+        + "})())";
+    private static final String YT_BG_JS_DISABLE = "javascript:void(window.__icsYtBgOn=false)";
+
+    private static void initWcReflect(Object wc) {
+        if (sWcReflectInit || wc == null) return;
+        try {
+            Class<?> wcCls = wc.getClass();
+            ClassLoader cl = wcCls.getClassLoader();
+            sWcIsDestroyed = wcCls.getMethod("isDestroyed");
+            sWcGetVisUrl = wcCls.getMethod("w");
+            sWcGetNav = wcCls.getMethod("n");
+            Class<?> gurlCls = sWcGetVisUrl.getReturnType();
+            sGurlGetHost = gurlCls.getMethod("e");
+            sGurlGetSpec = gurlCls.getMethod("j");
+            Class<?> loadUrlCls = Class.forName("org.chromium.content_public.browser.LoadUrlParams", false, cl);
+            sLoadUrlCtor = loadUrlCls.getConstructor(String.class, int.class);
+            Class<?> navCls = Class.forName("org.chromium.content.browser.framehost.NavigationControllerImpl", false, cl);
+            sNavLoadUrl = navCls.getMethod("h", loadUrlCls);
+        } catch (Throwable t) {
+            android.util.Log.w("IcsMediaConfig", "initWcReflect partial", t);
+        }
+        sWcReflectInit = true;
+    }
+
+    private static boolean isYoutubeHost(String host) {
+        if (host == null || host.length() == 0) return false;
+        String h = host.toLowerCase(Locale.US);
+        return h.equals("youtube.com") || h.endsWith(".youtube.com")
+            || h.equals("youtu.be") || h.equals("youtube-nocookie.com") || h.endsWith(".youtube-nocookie.com");
+    }
+
+    private static String getYoutubeSpec(Object wc) {
+        if (wc == null) return null;
+        initWcReflect(wc);
+        if (sWcIsDestroyed == null || sWcGetVisUrl == null || sGurlGetHost == null) return null;
+        try {
+            if (Boolean.TRUE.equals(sWcIsDestroyed.invoke(wc))) return null;
+            Object gurl = sWcGetVisUrl.invoke(wc);
+            if (gurl == null) return null;
+            String host = (String) sGurlGetHost.invoke(gurl);
+            if (!isYoutubeHost(host)) return null;
+            String spec = (sGurlGetSpec != null) ? (String) sGurlGetSpec.invoke(gurl) : host;
+            return spec != null ? spec : host;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static void evalYoutubeBgScript(Object wc, String spec, boolean enable) {
+        if (wc == null || sWcGetNav == null || sNavLoadUrl == null || sLoadUrlCtor == null) return;
+        String key = (enable ? "1:" : "0:") + (spec != null ? spec : "");
+        synchronized (sYtStateLock) {
+            String prev = sYtInjectedMap.get(wc);
+            if (key.equals(prev)) return;
+            if (!enable && (prev == null || !prev.startsWith("1:"))) return;
+            sYtInjectedMap.put(wc, key);
+        }
+        try {
+            Object nav = sWcGetNav.invoke(wc);
+            if (nav == null) return;
+            // Transition type 2 = PAGE_TRANSITION_AUTO_BOOKMARK (safe production javascript: execution, zero CHECK crash!)
+            Object params = sLoadUrlCtor.newInstance(enable ? YT_BG_JS_ENABLE : YT_BG_JS_DISABLE, Integer.valueOf(2));
+            sNavLoadUrl.invoke(nav, params);
+        } catch (Throwable t) {
+            android.util.Log.w("IcsMediaConfig", "evalYoutubeBgScript failed", t);
+        }
+    }
+
+    private static void updateYtBgWakeLock(boolean delayedRelease) {
+        try {
+            boolean needLock = false;
+            if (isYtBgPlayEnabled()) {
+                synchronized (sYtStateLock) {
+                    for (java.util.Map.Entry<Object, Boolean> e : sYtBgHiddenMap.entrySet()) {
+                        Object wc = e.getKey();
+                        if (wc != null && Boolean.TRUE.equals(e.getValue()) && Boolean.TRUE.equals(sYtPlayingMap.get(wc))) {
+                            if (getYoutubeSpec(wc) != null) {
+                                needLock = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if (sYtMainHandler == null) {
+                sYtMainHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+            }
+            sYtMainHandler.removeCallbacks(sYtReleaseWlRunnable);
+            if (needLock) {
+                if (sYtBgWakeLock == null && sAppContext != null) {
+                    android.os.PowerManager pm = (android.os.PowerManager) sAppContext.getSystemService(Context.POWER_SERVICE);
+                    if (pm != null) {
+                        sYtBgWakeLock = pm.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "ChromeIcs:YtBgPlay");
+                        sYtBgWakeLock.setReferenceCounted(false);
+                    }
+                }
+                if (sYtBgWakeLock != null && !sYtBgWakeLock.isHeld()) {
+                    sYtBgWakeLock.acquire(4L * 60L * 60L * 1000L);
+                    android.util.Log.i("IcsMediaConfig", "Acquired PARTIAL_WAKE_LOCK for YouTube background playback");
+                }
+            } else if (sYtBgWakeLock != null && sYtBgWakeLock.isHeld()) {
+                if (delayedRelease) {
+                    sYtMainHandler.postDelayed(sYtReleaseWlRunnable, 6000L);
+                } else {
+                    sYtBgWakeLock.release();
+                    android.util.Log.i("IcsMediaConfig", "Released PARTIAL_WAKE_LOCK for YouTube background playback");
+                }
+            }
+        } catch (Throwable t) {
+            android.util.Log.w("IcsMediaConfig", "updateYtBgWakeLock failed", t);
+        }
+    }
+
+    public static void onWebContentsYoutubeReady(java.lang.ref.WeakReference<?> wcRef) {
+        if (wcRef == null || !isYtBgPlayEnabled()) return;
+        Object wc = wcRef.get();
+        String spec = getYoutubeSpec(wc);
+        if (spec != null) {
+            evalYoutubeBgScript(wc, spec, true);
+        }
+    }
+
+    public static void onWebContentsMediaState(java.lang.ref.WeakReference<?> wcRef, boolean playing) {
+        if (wcRef == null) return;
+        Object wc = wcRef.get();
+        if (wc == null) return;
+        String spec = getYoutubeSpec(wc);
+        if (playing) {
+            if (spec != null) {
+                synchronized (sYtStateLock) {
+                    sYtPlayingMap.put(wc, Boolean.TRUE);
+                }
+                if (isYtBgPlayEnabled()) {
+                    evalYoutubeBgScript(wc, spec, true);
+                    updateYtBgWakeLock(false);
+                }
+            }
+        } else {
+            boolean wasTracked;
+            synchronized (sYtStateLock) {
+                wasTracked = (sYtPlayingMap.remove(wc) != null);
+            }
+            if (wasTracked) {
+                updateYtBgWakeLock(true);
+            }
+        }
+    }
+
+    public static void onWebContentsDestroyed(java.lang.ref.WeakReference<?> wcRef) {
+        if (wcRef == null) return;
+        Object wc = wcRef.get();
+        if (wc == null) return;
+        boolean changed;
+        synchronized (sYtStateLock) {
+            sYtInjectedMap.remove(wc);
+            boolean a = (sYtPlayingMap.remove(wc) != null);
+            boolean b = (sYtBgHiddenMap.remove(wc) != null);
+            changed = a || b;
+        }
+        if (changed) {
+            updateYtBgWakeLock(false);
+        }
+    }
+
+    /**
+     * Hooked in WebContentsImpl.O1(int visibility):
+     *   0 = HIDDEN, 1 = OCCLUDED, 2 = VISIBLE.
+     * Returns true to keep Chromium's native WebContents VISIBLE when YouTube background playback is ON!
+     */
+    public static boolean onWebContentsVisibility(Object wc, int visibility) {
+        if (wc == null) return false;
+        String spec = getYoutubeSpec(wc);
+        if (spec == null) {
+            boolean removed;
+            synchronized (sYtStateLock) {
+                removed = (sYtBgHiddenMap.remove(wc) != null);
+            }
+            if (removed) updateYtBgWakeLock(false);
+            return false;
+        }
+        boolean en = isYtBgPlayEnabled();
+        if (en && visibility != 2) {
+            synchronized (sYtStateLock) {
+                sYtBgHiddenMap.put(wc, Boolean.TRUE);
+            }
+            evalYoutubeBgScript(wc, spec, true);
+            updateYtBgWakeLock(false);
+            android.util.Log.i("IcsMediaConfig", "Keeping YouTube WebContents visible for background playback (reqVis=" + visibility + ")");
+            return true;
+        }
+        if (visibility == 2) {
+            boolean removed;
+            synchronized (sYtStateLock) {
+                removed = (sYtBgHiddenMap.remove(wc) != null);
+            }
+            if (removed) updateYtBgWakeLock(false);
+        }
+        if (!en) {
+            synchronized (sYtStateLock) {
+                sYtBgHiddenMap.remove(wc);
+            }
+            evalYoutubeBgScript(wc, spec, false);
+            updateYtBgWakeLock(false);
+        }
+        return false;
     }
 
     public static boolean isVp9Av1Enabled() {

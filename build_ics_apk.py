@@ -3173,6 +3173,92 @@ def main():
             open(k74_smali, "w", encoding="utf-8").write(nt)
             print("  Patched k74.f() & k74.g() (PaddedItemDecorationWithDivider) -> zero edge-to-edge dividers on Settings cards!")
 
+    # =========================================================================
+    # YouTube Background Playback hooks (WebContentsImpl.O1 + WebContentsObserverProxy)
+    # =========================================================================
+    wc_smali = os.path.join(SMALI_ROOT, "smali", "org", "chromium", "content", "browser", "webcontents", "WebContentsImpl.smali")
+    if os.path.exists(wc_smali):
+        t = open(wc_smali, "r", encoding="utf-8").read()
+        if "onWebContentsVisibility" not in t:
+            nt = re.sub(
+                r"(\.method public final O1\(I\)V[\s\S]*?:cond_1\s+)(iget-wide v0, p0, Lorg/chromium/content/browser/webcontents/WebContentsImpl;->F:J)",
+                r"\1invoke-static {p0, p1}, Lj$/media/IcsMediaConfig;->onWebContentsVisibility(Ljava/lang/Object;I)Z\n    move-result v0\n    if-eqz v0, :cond_ics_vis_ok\n    return-void\n\n    :cond_ics_vis_ok\n    \2",
+                t,
+                count=1,
+            )
+            if nt != t:
+                open(wc_smali, "w", encoding="utf-8").write(nt)
+                print("  Patched WebContentsImpl.O1(I) -> IcsMediaConfig.onWebContentsVisibility() (YouTube background play)!")
+
+    wcop_smali = os.path.join(SMALI_ROOT, "smali", "org", "chromium", "content", "browser", "webcontents", "WebContentsObserverProxy.smali")
+    if os.path.exists(wcop_smali):
+        t = open(wcop_smali, "r", encoding="utf-8").read()
+        nt = t
+        if "mIcsWc" not in nt:
+            nt = nt.replace(
+                ".field public H:I\n",
+                ".field public H:I\n\n.field public mIcsWc:Ljava/lang/ref/WeakReference;\n",
+                1,
+            )
+            nt = nt.replace(
+                "    invoke-direct {p0}, Lb87;-><init>()V\n",
+                "    invoke-direct {p0}, Lb87;-><init>()V\n\n    new-instance v0, Ljava/lang/ref/WeakReference;\n    invoke-direct {v0, p1}, Ljava/lang/ref/WeakReference;-><init>(Ljava/lang/Object;)V\n    iput-object v0, p0, Lorg/chromium/content/browser/webcontents/WebContentsObserverProxy;->mIcsWc:Ljava/lang/ref/WeakReference;\n",
+                1,
+            )
+        # Ensure primaryMainDocumentElementAvailable does NOT inject javascript: before load completes
+        nt = re.sub(
+            r"(\.method public final primaryMainDocumentElementAvailable\(\)V[\s\S]*?)    iget-object v0, p0, Lorg/chromium/content/browser/webcontents/WebContentsObserverProxy;->mIcsWc:Ljava/lang/ref/WeakReference;\n    invoke-static \{v0\}, Lj\$/media/IcsMediaConfig;->onWebContentsYoutubeReady\(Ljava/lang/ref/WeakReference;\)V\n\n(    return-void\n\.end method)",
+            r"\1\2",
+            nt,
+            count=1,
+        )
+        for meth in (
+            r"\.method public final documentLoadedInPrimaryMainFrame\(Lorg/chromium/content_public/browser/Page;III\)V",
+            r"\.method public final didFinishLoadInPrimaryMainFrame\(Lorg/chromium/content_public/browser/Page;IILorg/chromium/url/GURL;ZI\)V",
+        ):
+            m_obj = re.search(meth + r"[\s\S]*?\.end method", nt)
+            if m_obj and "onWebContentsYoutubeReady" not in m_obj.group(0):
+                nt = re.sub(
+                    r"(" + meth + r"[\s\S]*?)(    return-void\n\.end method)",
+                    r"\1    iget-object v0, p0, Lorg/chromium/content/browser/webcontents/WebContentsObserverProxy;->mIcsWc:Ljava/lang/ref/WeakReference;\n    invoke-static {v0}, Lj$/media/IcsMediaConfig;->onWebContentsYoutubeReady(Ljava/lang/ref/WeakReference;)V\n\n\2",
+                    nt,
+                    count=1,
+                )
+        # mediaStartedPlaying -> onWebContentsMediaState(mIcsWc, true) (replace older onWebContentsYoutubeReady if present)
+        nt = re.sub(
+            r"(\.method public final mediaStartedPlaying\(\)V[\s\S]*?)    iget-object v0, p0, Lorg/chromium/content/browser/webcontents/WebContentsObserverProxy;->mIcsWc:Ljava/lang/ref/WeakReference;\n    invoke-static \{v0\}, Lj\$/media/IcsMediaConfig;->onWebContentsYoutubeReady\(Ljava/lang/ref/WeakReference;\)V\n\n(    return-void\n\.end method)",
+            r"\1    iget-object v0, p0, Lorg/chromium/content/browser/webcontents/WebContentsObserverProxy;->mIcsWc:Ljava/lang/ref/WeakReference;\n    const/4 v1, 0x1\n    invoke-static {v0, v1}, Lj$/media/IcsMediaConfig;->onWebContentsMediaState(Ljava/lang/ref/WeakReference;Z)V\n\n\2",
+            nt,
+            count=1,
+        )
+        m_msp = re.search(r"\.method public final mediaStartedPlaying\(\)V[\s\S]*?\.end method", nt)
+        if m_msp and "onWebContentsMediaState" not in m_msp.group(0):
+            nt = re.sub(
+                r"(\.method public final mediaStartedPlaying\(\)V[\s\S]*?)(    return-void\n\.end method)",
+                r"\1    iget-object v0, p0, Lorg/chromium/content/browser/webcontents/WebContentsObserverProxy;->mIcsWc:Ljava/lang/ref/WeakReference;\n    const/4 v1, 0x1\n    invoke-static {v0, v1}, Lj$/media/IcsMediaConfig;->onWebContentsMediaState(Ljava/lang/ref/WeakReference;Z)V\n\n\2",
+                nt,
+                count=1,
+            )
+        m_mstop = re.search(r"\.method public final mediaStoppedPlaying\(\)V[\s\S]*?\.end method", nt)
+        if m_mstop and "onWebContentsMediaState" not in m_mstop.group(0):
+            nt = re.sub(
+                r"(\.method public final mediaStoppedPlaying\(\)V[\s\S]*?)(    return-void\n\.end method)",
+                r"\1    iget-object v0, p0, Lorg/chromium/content/browser/webcontents/WebContentsObserverProxy;->mIcsWc:Ljava/lang/ref/WeakReference;\n    const/4 v1, 0x0\n    invoke-static {v0, v1}, Lj$/media/IcsMediaConfig;->onWebContentsMediaState(Ljava/lang/ref/WeakReference;Z)V\n\n\2",
+                nt,
+                count=1,
+            )
+        m_wcd = re.search(r"\.method public final webContentsDestroyed\(\)V[\s\S]*?\.end method", nt)
+        if m_wcd and "onWebContentsDestroyed" not in m_wcd.group(0):
+            nt = re.sub(
+                r"(\.method public final webContentsDestroyed\(\)V[\s\S]*?)(    return-void\n\.end method)",
+                r"\1    iget-object v0, p0, Lorg/chromium/content/browser/webcontents/WebContentsObserverProxy;->mIcsWc:Ljava/lang/ref/WeakReference;\n    invoke-static {v0}, Lj$/media/IcsMediaConfig;->onWebContentsDestroyed(Ljava/lang/ref/WeakReference;)V\n\n\2",
+                nt,
+                count=1,
+            )
+        if nt != t:
+            open(wcop_smali, "w", encoding="utf-8").write(nt)
+            print("  Patched WebContentsObserverProxy -> safe post-load JS shield + media WakeLock hooks!")
+
     # Assemble DEX 035 via apktool b
     print("=== Step 2: Assembling DEX 035 (apiLevel=15) via apktool b ===")
     dex_built = os.path.join(PROJ, "dex_built.apk")
