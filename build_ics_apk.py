@@ -233,7 +233,10 @@ ICS_METHOD_MAP = {
     ("Landroid/app/Notification$Builder;", "setStyle(Lj$/app/NotificationStyle;)Landroid/app/Notification$Builder;"): "setStyle(Landroid/app/Notification$Builder;Lj$/app/NotificationStyle;)Landroid/app/Notification$Builder;",
     ("Landroid/app/Notification$Builder;", "setSubText(Ljava/lang/CharSequence;)Landroid/app/Notification$Builder;"): "setSubText(Landroid/app/Notification$Builder;Ljava/lang/CharSequence;)Landroid/app/Notification$Builder;",
     ("Landroid/app/Notification$Builder;", "setUsesChronometer(Z)Landroid/app/Notification$Builder;"): "setUsesChronometer(Landroid/app/Notification$Builder;Z)Landroid/app/Notification$Builder;",
+    ("Landroid/app/PendingIntent;", "getActivity(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;"): "getActivity(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;",
     ("Landroid/app/PendingIntent;", "getActivity(Landroid/content/Context;ILandroid/content/Intent;ILandroid/os/Bundle;)Landroid/app/PendingIntent;"): "getActivity(Landroid/content/Context;ILandroid/content/Intent;ILandroid/os/Bundle;)Landroid/app/PendingIntent;",
+    ("Landroid/app/PendingIntent;", "getBroadcast(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;"): "getBroadcast(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;",
+    ("Landroid/app/PendingIntent;", "getService(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;"): "getService(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;",
     ("Landroid/app/PendingIntent;", "getCreatorPackage()Ljava/lang/String;"): "getCreatorPackage(Landroid/app/PendingIntent;)Ljava/lang/String;",
     ("Landroid/app/admin/DevicePolicyManager;", "isDeviceOwnerApp(Ljava/lang/String;)Z"): "isDeviceOwnerApp(Landroid/app/admin/DevicePolicyManager;Ljava/lang/String;)Z",
     ("Landroid/appwidget/AppWidgetManager;", "getAppWidgetOptions(I)Landroid/os/Bundle;"): "getAppWidgetOptions(Landroid/appwidget/AppWidgetManager;I)Landroid/os/Bundle;",
@@ -1223,6 +1226,47 @@ def main():
                     win_flag_files += 1
     if win_flag_files:
         print(f"  Guarded Window.addFlags/setFlags/clearFlags in {win_flag_files} smali files (fixes OEM PREVENT_POWER_KEY crash)!")
+
+    # 1c) Guard ALL 4-arg PendingIntent.getActivity/getBroadcast/getService calls (even in --quick mode):
+    #     On Android 4.0-4.4 (API < 23), strips FLAG_IMMUTABLE and mixes Process.myUid() into requestCode
+    #     so ActivityManagerService never returns a stale PendingIntentRecord from a prior install's UID
+    #     (which causes SecurityException: Permission Denial ... not exported on home screen widget taps!).
+    pi_files = 0
+    for sub in SUBDIRS:
+        sub_root = os.path.join(SMALI_ROOT, sub)
+        if not os.path.isdir(sub_root):
+            continue
+        for dp, _, fns in os.walk(sub_root):
+            if "j$" in dp.split(os.sep):
+                continue
+            for fn in fns:
+                if not fn.endswith(".smali"):
+                    continue
+                fp = os.path.join(dp, fn)
+                pt = open(fp, "r", encoding="utf-8").read()
+                if "Landroid/app/PendingIntent;->" not in pt:
+                    continue
+                pn = pt
+                pn = re.sub(
+                    r"invoke-static(/range)?(\s+\{[^}]+\}),\s*Landroid/app/PendingIntent;->getActivity\(Landroid/content/Context;ILandroid/content/Intent;I\)Landroid/app/PendingIntent;",
+                    r"invoke-static\1\2, Lj$/AndroidIcsCompat;->getActivity(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;",
+                    pn,
+                )
+                pn = re.sub(
+                    r"invoke-static(/range)?(\s+\{[^}]+\}),\s*Landroid/app/PendingIntent;->getBroadcast\(Landroid/content/Context;ILandroid/content/Intent;I\)Landroid/app/PendingIntent;",
+                    r"invoke-static\1\2, Lj$/AndroidIcsCompat;->getBroadcast(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;",
+                    pn,
+                )
+                pn = re.sub(
+                    r"invoke-static(/range)?(\s+\{[^}]+\}),\s*Landroid/app/PendingIntent;->getService\(Landroid/content/Context;ILandroid/content/Intent;I\)Landroid/app/PendingIntent;",
+                    r"invoke-static\1\2, Lj$/AndroidIcsCompat;->getService(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;",
+                    pn,
+                )
+                if pn != pt:
+                    open(fp, "w", encoding="utf-8").write(pn)
+                    pi_files += 1
+    if pi_files:
+        print(f"  Guarded PendingIntent.getActivity/getBroadcast/getService in {pi_files} smali files (fixes stale-UID widget Permission Denial)!")
 
     # 2) AppCompatSpinner.smali: replace unguarded API 23 android.widget.ThemedSpinnerAdapter with
     #    AndroidIcsCompat.applySpinnerAdapterTheme() -> fixes DownloadLocationCustomView crash on Download!

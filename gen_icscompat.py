@@ -1860,6 +1860,64 @@ public final class IcsMediaConfig {
         if (!sRenderInitDone && sAppContext != null) {
             initRenderScale(sAppContext);
         }
+        scheduleWidgetRefresh(sAppContext);
+    }
+
+    private static volatile boolean sWidgetRefreshScheduled;
+
+    private static boolean isMainBrowserProcess() {
+        java.io.FileInputStream fis = null;
+        try {
+            fis = new java.io.FileInputStream("/proc/self/cmdline");
+            byte[] buf = new byte[128];
+            int n = fis.read(buf);
+            if (n <= 0) return false;
+            int end = 0;
+            while (end < n && buf[end] != 0) end++;
+            String name = new String(buf, 0, end, "UTF-8");
+            return name.length() > 0 && name.indexOf(':') < 0;
+        } catch (Throwable ignored) {
+            return false;
+        } finally {
+            if (fis != null) { try { fis.close(); } catch (Throwable ignored) {} }
+        }
+    }
+
+    private static void scheduleWidgetRefresh(final Context ctx) {
+        if (ctx == null || sWidgetRefreshScheduled) return;
+        if (!isMainBrowserProcess()) return;
+        sWidgetRefreshScheduled = true;
+        try {
+            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        android.appwidget.AppWidgetManager awm = android.appwidget.AppWidgetManager.getInstance(ctx);
+                        if (awm == null) return;
+                        String pkg = ctx.getPackageName();
+                        String[] providers = new String[] {
+                            "org.chromium.chrome.browser.quickactionsearchwidget.QuickActionSearchWidgetProvider$QuickActionSearchWidgetProviderSearch",
+                            "org.chromium.chrome.browser.quickactionsearchwidget.QuickActionSearchWidgetProvider$QuickActionSearchWidgetProviderDino",
+                            "org.chromium.chrome.browser.searchwidget.SearchWidgetProvider",
+                            "com.google.android.apps.chrome.appwidget.bookmarks.BookmarkThumbnailWidgetProvider"
+                        };
+                        for (int i = 0; i < providers.length; i++) {
+                            try {
+                                android.content.ComponentName cn = new android.content.ComponentName(pkg, providers[i]);
+                                int[] ids = awm.getAppWidgetIds(cn);
+                                if (ids != null && ids.length > 0) {
+                                    android.content.Intent upd = new android.content.Intent(android.appwidget.AppWidgetManager.ACTION_APPWIDGET_UPDATE);
+                                    upd.setComponent(cn);
+                                    upd.putExtra(android.appwidget.AppWidgetManager.EXTRA_APPWIDGET_IDS, ids);
+                                    ctx.sendBroadcast(upd);
+                                    android.util.Log.i("IcsMediaConfig", "Refreshed " + ids.length + " widget(s) for " + providers[i]);
+                                }
+                            } catch (Throwable ignored) {}
+                        }
+                    } catch (Throwable ignored) {}
+                }
+            }, 2500L);
+        } catch (Throwable ignored) {}
     }
 
     /** Called right after System.loadLibrary("monochrome") so VP9/AV1 toggle can patch libmonochrome.so in memory. */
@@ -5661,8 +5719,43 @@ public final class AndroidIcsCompat {
         return b;
     }
     public static Notification.Builder setUsesChronometer(Notification.Builder b, boolean u) { return b; }
+    private static int fixPendingIntentReq(int req) {
+        if (Build.VERSION.SDK_INT < 23) {
+            // Mix Process.myUid() into requestCode on API < 23 so Android 4.0-4.4
+            // ActivityManagerService.mIntentSenderRecords (keyed by packageName+req+intent, NOT uid!)
+            // never returns a stale PendingIntentRecord from a previous installation's UID
+            // (which causes SecurityException: Permission Denial ... not exported from uid X on widget tap!).
+            return req ^ (android.os.Process.myUid() * 31);
+        }
+        return req;
+    }
+    private static int fixPendingIntentFlags(int flags) {
+        if (Build.VERSION.SDK_INT < 23) {
+            // Strip API 23+ FLAG_IMMUTABLE (0x04000000) and API 31+ FLAG_MUTABLE (0x02000000).
+            flags &= ~0x06000000;
+        }
+        return flags;
+    }
+    public static PendingIntent getActivity(Context c, int req, Intent i, int flags) {
+        return PendingIntent.getActivity(c, fixPendingIntentReq(req), i, fixPendingIntentFlags(flags));
+    }
     public static PendingIntent getActivity(Context c, int req, Intent i, int flags, Bundle b) {
-        return PendingIntent.getActivity(c, req, i, flags);
+        int r = fixPendingIntentReq(req);
+        int f = fixPendingIntentFlags(flags);
+        if (Build.VERSION.SDK_INT >= 16 && b != null) {
+            try {
+                java.lang.reflect.Method m = PendingIntent.class.getMethod(
+                        "getActivity", Context.class, int.class, Intent.class, int.class, Bundle.class);
+                return (PendingIntent) m.invoke(null, c, Integer.valueOf(r), i, Integer.valueOf(f), b);
+            } catch (Throwable ignored) {}
+        }
+        return PendingIntent.getActivity(c, r, i, f);
+    }
+    public static PendingIntent getBroadcast(Context c, int req, Intent i, int flags) {
+        return PendingIntent.getBroadcast(c, fixPendingIntentReq(req), i, fixPendingIntentFlags(flags));
+    }
+    public static PendingIntent getService(Context c, int req, Intent i, int flags) {
+        return PendingIntent.getService(c, fixPendingIntentReq(req), i, fixPendingIntentFlags(flags));
     }
     public static String getCreatorPackage(PendingIntent pi) { return pi != null ? pi.getTargetPackage() : null; }
     public static boolean isDeviceOwnerApp(DevicePolicyManager dpm, String pkg) { return false; }
@@ -7309,7 +7402,7 @@ public final class AndroidIcsCompat {
                 catch (Throwable ignored) {}
             }
         }
-        return PendingIntent.getService(ctx, req, intent, flags);
+        return getService(ctx, req, intent, flags);
     }
 
     private static volatile boolean sClipTsInit;
