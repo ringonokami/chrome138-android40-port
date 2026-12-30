@@ -5027,8 +5027,29 @@ public final class AndroidIcsCompat {
         return lp;
     }
     public static PopupMenu newPopupMenu(Context c, View anchor, int gravity) { return new PopupMenu(c, anchor); }
+    private static volatile boolean sShowDrop4Init;
+    private static java.lang.reflect.Method sShowDrop4;
     public static void showAsDropDown(PopupWindow pw, View anchor, int xoff, int yoff, int gravity) {
-        if (pw != null) pw.showAsDropDown(anchor, xoff, yoff);
+        if (pw == null) return;
+        if (pw instanceof j$.widget.IcsOverlayPopupWindow) {
+            ((j$.widget.IcsOverlayPopupWindow) pw).showAsDropDown(anchor, xoff, yoff, gravity);
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 19) {
+            if (!sShowDrop4Init) {
+                try {
+                    sShowDrop4 = PopupWindow.class.getMethod("showAsDropDown", View.class, int.class, int.class, int.class);
+                } catch (Throwable ignored) {}
+                sShowDrop4Init = true;
+            }
+            if (sShowDrop4 != null) {
+                try {
+                    sShowDrop4.invoke(pw, anchor, Integer.valueOf(xoff), Integer.valueOf(yoff), Integer.valueOf(gravity));
+                    return;
+                } catch (Throwable ignored) {}
+            }
+        }
+        pw.showAsDropDown(anchor, xoff, yoff);
     }
     public static void removeRule(RelativeLayout.LayoutParams lp, int verb) { if (lp != null) lp.addRule(verb, 0); }
     private static volatile boolean sRvDualInit;
@@ -6083,6 +6104,7 @@ add("j$/widget/IcsOverlayPopupWindow.java", """
 package j$.widget;
 
 import android.content.Context;
+import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -6101,6 +6123,7 @@ public class IcsOverlayPopupWindow extends PopupWindow {
     private int mH = ViewGroup.LayoutParams.WRAP_CONTENT;
     private boolean mFocus;
     private boolean mOutsideTouch;
+    private boolean mClippingEnabled = true;
     private View.OnTouchListener mTouchInterceptor;
     private OnDismissListener mDismissListener;
     private boolean mShowing;
@@ -6137,6 +6160,12 @@ public class IcsOverlayPopupWindow extends PopupWindow {
     @Override public void setOutsideTouchable(boolean touchable) { mOutsideTouch = touchable; super.setOutsideTouchable(touchable); }
     @Override public boolean isOutsideTouchable() { return mOutsideTouch; }
 
+    @Override public void setClippingEnabled(boolean enabled) {
+        mClippingEnabled = enabled;
+        super.setClippingEnabled(enabled);
+    }
+    @Override public boolean isClippingEnabled() { return mClippingEnabled; }
+
     @Override public void setTouchInterceptor(View.OnTouchListener l) { mTouchInterceptor = l; super.setTouchInterceptor(l); }
     @Override public void setOnDismissListener(OnDismissListener onDismissListener) {
         mDismissListener = onDismissListener;
@@ -6147,9 +6176,89 @@ public class IcsOverlayPopupWindow extends PopupWindow {
         return mUsingSuper ? super.isShowing() : mShowing;
     }
 
+    private Rect getVisibleHostRect(ViewGroup host, int[] hostLoc) {
+        host.getLocationOnScreen(hostLoc);
+        int hostW = host.getWidth();
+        int hostH = host.getHeight();
+        if (hostW <= 0 || hostH <= 0) {
+            android.util.DisplayMetrics dm = mCtx.getResources().getDisplayMetrics();
+            if (hostW <= 0) hostW = dm.widthPixels;
+            if (hostH <= 0) hostH = dm.heightPixels;
+        }
+        Rect vis = new Rect();
+        host.getWindowVisibleDisplayFrame(vis);
+        int vl = 0, vt = 0, vr = hostW, vb = hostH;
+        if (vis.right > vis.left && vis.bottom > vis.top) {
+            vl = Math.max(0, vis.left - hostLoc[0]);
+            vt = Math.max(0, vis.top - hostLoc[1]);
+            vr = Math.min(hostW, vis.right - hostLoc[0]);
+            vb = Math.min(hostH, vis.bottom - hostLoc[1]);
+            if (vr <= vl) { vl = 0; vr = hostW; }
+            if (vb <= vt) { vt = 0; vb = hostH; }
+        }
+        return new Rect(vl, vt, vr, vb);
+    }
+
+    private int measureCardDim(View card, int specSize, int availW, int availH, boolean isWidth) {
+        int avail = isWidth ? availW : availH;
+        if (specSize > 0) return mClippingEnabled ? Math.min(specSize, avail) : specSize;
+        if (specSize == ViewGroup.LayoutParams.MATCH_PARENT) return avail;
+        if (card == null) return 0;
+        int wSpec = (mW > 0)
+            ? View.MeasureSpec.makeMeasureSpec(mClippingEnabled ? Math.min(mW, availW) : mW, View.MeasureSpec.EXACTLY)
+            : View.MeasureSpec.makeMeasureSpec(availW, View.MeasureSpec.AT_MOST);
+        int hSpec = (mH > 0)
+            ? View.MeasureSpec.makeMeasureSpec(mClippingEnabled ? Math.min(mH, availH) : mH, View.MeasureSpec.EXACTLY)
+            : View.MeasureSpec.makeMeasureSpec(availH, View.MeasureSpec.AT_MOST);
+        try {
+            card.measure(wSpec, hSpec);
+            int m = isWidth ? card.getMeasuredWidth() : card.getMeasuredHeight();
+            return mClippingEnabled ? Math.min(m, avail) : m;
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
+    private int clampPos(int pos, int size, int minEdge, int maxEdge) {
+        if (!mClippingEnabled) return pos;
+        if (pos + size > maxEdge) pos = maxEdge - size;
+        if (pos < minEdge) pos = minEdge;
+        return pos;
+    }
+
     private final class OverlayRoot extends FrameLayout {
         OverlayRoot(Context c) {
             super(c);
+        }
+        @Override protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            if (mClippingEnabled && mCardHost != null && mDecorHost != null) {
+                int[] loc = new int[2];
+                Rect vis = getVisibleHostRect(mDecorHost, loc);
+                int availW = Math.max(1, vis.width());
+                int availH = Math.max(1, vis.height());
+                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) mCardHost.getLayoutParams();
+                if (lp != null) {
+                    if (lp.width > availW) lp.width = availW;
+                    if (lp.height > availH) lp.height = availH;
+                }
+            }
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+        }
+        @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+            super.onLayout(changed, left, top, right, bottom);
+            if (mClippingEnabled && mCardHost != null && mDecorHost != null) {
+                int[] loc = new int[2];
+                Rect vis = getVisibleHostRect(mDecorHost, loc);
+                int cw = mCardHost.getMeasuredWidth();
+                int ch = mCardHost.getMeasuredHeight();
+                if (cw > 0 && ch > 0) {
+                    int cl = clampPos(mCardHost.getLeft(), cw, vis.left, vis.right);
+                    int ct = clampPos(mCardHost.getTop(), ch, vis.top, vis.bottom);
+                    if (cl != mCardHost.getLeft() || ct != mCardHost.getTop()) {
+                        mCardHost.layout(cl, ct, cl + cw, ct + ch);
+                    }
+                }
+            }
         }
         @Override public boolean dispatchTouchEvent(MotionEvent ev) {
             if (mCardHost != null) {
@@ -6192,14 +6301,41 @@ public class IcsOverlayPopupWindow extends PopupWindow {
     }
 
     @Override public void showAsDropDown(View anchor) {
-        showAsDropDown(anchor, 0, 0);
+        showAsDropDown(anchor, 0, 0, Gravity.TOP | Gravity.START);
     }
 
     @Override public void showAsDropDown(View anchor, int xoff, int yoff) {
+        showAsDropDown(anchor, xoff, yoff, Gravity.TOP | Gravity.START);
+    }
+
+    public void showAsDropDown(View anchor, int xoff, int yoff, int gravity) {
         if (anchor == null) return;
-        int[] loc = new int[2];
-        anchor.getLocationOnScreen(loc);
-        showAtLocation(anchor, Gravity.NO_GRAVITY, loc[0] + xoff, loc[1] + anchor.getHeight() + yoff);
+        int[] aLoc = new int[2];
+        anchor.getLocationOnScreen(aLoc);
+        View root = anchor.getRootView();
+        int screenX = aLoc[0] + xoff;
+        int screenY = aLoc[1] + anchor.getHeight() + yoff;
+        if (root instanceof FrameLayout) {
+            ViewGroup host = (ViewGroup) root;
+            int[] hostLoc = new int[2];
+            Rect vis = getVisibleHostRect(host, hostLoc);
+            int availW = Math.max(1, vis.width());
+            int availH = Math.max(1, vis.height());
+            int effW = (mW > 0) ? Math.min(mW, availW) : measureCardDim(mContent, mW, availW, availH, true);
+            int effH = (mH > 0) ? Math.min(mH, availH) : measureCardDim(mContent, mH, availW, availH, false);
+            int hGrav = Gravity.getAbsoluteGravity(gravity, j$.AndroidIcsCompat.getLayoutDirection(anchor)) & Gravity.HORIZONTAL_GRAVITY_MASK;
+            if (hGrav == Gravity.RIGHT) {
+                screenX = aLoc[0] + anchor.getWidth() - effW + xoff;
+            }
+            int localBelow = (aLoc[1] + anchor.getHeight() + yoff) - hostLoc[1];
+            int spaceBelow = vis.bottom - (aLoc[1] + anchor.getHeight() - hostLoc[1]);
+            int spaceAbove = (aLoc[1] - hostLoc[1]) - vis.top;
+            if (mClippingEnabled && localBelow + effH > vis.bottom && spaceAbove > spaceBelow) {
+                // Flip cleanly above bottom-anchored buttons (bottom toolbar / nav controls)
+                screenY = aLoc[1] - effH + yoff;
+            }
+        }
+        showAtLocation(anchor, Gravity.NO_GRAVITY, screenX, screenY);
     }
 
     @Override public void showAtLocation(View parent, int gravity, int x, int y) {
@@ -6213,10 +6349,10 @@ public class IcsOverlayPopupWindow extends PopupWindow {
         }
         mUsingSuper = false;
         ViewGroup host = (ViewGroup) root;
-        int[] loc = new int[2];
-        host.getLocationOnScreen(loc);
-        int localX = x - loc[0];
-        int localY = y - loc[1];
+        int[] hostLoc = new int[2];
+        Rect vis = getVisibleHostRect(host, hostLoc);
+        int availW = Math.max(1, vis.width());
+        int availH = Math.max(1, vis.height());
 
         ViewParent oldP = mContent.getParent();
         if (oldP instanceof ViewGroup) {
@@ -6235,10 +6371,40 @@ public class IcsOverlayPopupWindow extends PopupWindow {
         int ch = (mH == ViewGroup.LayoutParams.WRAP_CONTENT) ? ViewGroup.LayoutParams.WRAP_CONTENT : ViewGroup.LayoutParams.MATCH_PARENT;
         mCardHost.addView(mContent, new FrameLayout.LayoutParams(cw, ch));
 
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(mW, mH);
+        int effW = measureCardDim(mCardHost, mW, availW, availH, true);
+        int effH = measureCardDim(mCardHost, mH, availW, availH, false);
+
+        int absGrav = Gravity.getAbsoluteGravity(gravity, j$.AndroidIcsCompat.getLayoutDirection(host));
+        int hGrav = absGrav & Gravity.HORIZONTAL_GRAVITY_MASK;
+        int vGrav = absGrav & Gravity.VERTICAL_GRAVITY_MASK;
+
+        int localX;
+        if (hGrav == Gravity.RIGHT) {
+            localX = vis.right - effW - x;
+        } else if (hGrav == Gravity.CENTER_HORIZONTAL) {
+            localX = vis.left + (availW - effW) / 2 + x;
+        } else {
+            localX = x - hostLoc[0];
+        }
+
+        int localY;
+        if (vGrav == Gravity.BOTTOM) {
+            localY = vis.bottom - effH - y;
+        } else if (vGrav == Gravity.CENTER_VERTICAL) {
+            localY = vis.top + (availH - effH) / 2 + y;
+        } else {
+            localY = y - hostLoc[1];
+        }
+
+        localX = clampPos(localX, effW, vis.left, vis.right);
+        localY = clampPos(localY, effH, vis.top, vis.bottom);
+
+        int lpW = (mW > 0 && mClippingEnabled) ? Math.min(mW, availW) : mW;
+        int lpH = (mH > 0 && mClippingEnabled) ? Math.min(mH, availH) : mH;
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(lpW, lpH);
         lp.gravity = Gravity.TOP | Gravity.LEFT;
-        lp.leftMargin = Math.max(0, localX);
-        lp.topMargin = Math.max(0, localY);
+        lp.leftMargin = localX;
+        lp.topMargin = localY;
         mOverlayRoot.addView(mCardHost, lp);
 
         host.addView(mOverlayRoot, new FrameLayout.LayoutParams(
@@ -6254,18 +6420,26 @@ public class IcsOverlayPopupWindow extends PopupWindow {
 
     @Override public void update(int width, int height) {
         if (mUsingSuper) { super.update(width, height); return; }
-        if (!mShowing || mCardHost == null) return;
+        if (!mShowing || mCardHost == null || mDecorHost == null) return;
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) mCardHost.getLayoutParams();
         if (lp == null) return;
+        int[] hostLoc = new int[2];
+        Rect vis = getVisibleHostRect(mDecorHost, hostLoc);
+        int availW = Math.max(1, vis.width());
+        int availH = Math.max(1, vis.height());
         // In PopupWindow.update(), -1 means "keep existing dimension unchanged" (NOT MATCH_PARENT!).
         if (width >= 0 || width == ViewGroup.LayoutParams.WRAP_CONTENT) {
             mW = width;
-            lp.width = width;
+            lp.width = (width > 0 && mClippingEnabled) ? Math.min(width, availW) : width;
         }
         if (height >= 0 || height == ViewGroup.LayoutParams.WRAP_CONTENT) {
             mH = height;
-            lp.height = height;
+            lp.height = (height > 0 && mClippingEnabled) ? Math.min(height, availH) : height;
         }
+        int effW = measureCardDim(mCardHost, mW, availW, availH, true);
+        int effH = measureCardDim(mCardHost, mH, availW, availH, false);
+        lp.leftMargin = clampPos(lp.leftMargin, effW, vis.left, vis.right);
+        lp.topMargin = clampPos(lp.topMargin, effH, vis.top, vis.bottom);
         mCardHost.setLayoutParams(lp);
         mCardHost.requestLayout();
     }
@@ -6273,21 +6447,25 @@ public class IcsOverlayPopupWindow extends PopupWindow {
     @Override public void update(int x, int y, int width, int height, boolean force) {
         if (mUsingSuper) { super.update(x, y, width, height, force); return; }
         if (!mShowing || mCardHost == null || mDecorHost == null) return;
-        int[] loc = new int[2];
-        mDecorHost.getLocationOnScreen(loc);
+        int[] hostLoc = new int[2];
+        Rect vis = getVisibleHostRect(mDecorHost, hostLoc);
+        int availW = Math.max(1, vis.width());
+        int availH = Math.max(1, vis.height());
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) mCardHost.getLayoutParams();
         if (lp == null) return;
-        lp.leftMargin = Math.max(0, x - loc[0]);
-        lp.topMargin = Math.max(0, y - loc[1]);
         // In PopupWindow.update(), -1 means "keep existing dimension unchanged" (NOT MATCH_PARENT!).
         if (width >= 0 || width == ViewGroup.LayoutParams.WRAP_CONTENT) {
             mW = width;
-            lp.width = width;
+            lp.width = (width > 0 && mClippingEnabled) ? Math.min(width, availW) : width;
         }
         if (height >= 0 || height == ViewGroup.LayoutParams.WRAP_CONTENT) {
             mH = height;
-            lp.height = height;
+            lp.height = (height > 0 && mClippingEnabled) ? Math.min(height, availH) : height;
         }
+        int effW = measureCardDim(mCardHost, mW, availW, availH, true);
+        int effH = measureCardDim(mCardHost, mH, availW, availH, false);
+        lp.leftMargin = clampPos(x - hostLoc[0], effW, vis.left, vis.right);
+        lp.topMargin = clampPos(y - hostLoc[1], effH, vis.top, vis.bottom);
         mCardHost.setLayoutParams(lp);
         mCardHost.requestLayout();
     }
