@@ -3347,12 +3347,12 @@ public final class IcsUserScripts {
                 "if(!document.getElementById('__ics_us_spd')){"
                 + "var rates=[1,1.25,1.5,2,0.75],idx=0;"
                 + "var mk=function(){"
-                + "if(document.getElementById('__ics_us_spd')||!document.querySelector('video'))return;"
+                + "if(document.getElementById('__ics_us_spd')||!document.getElementsByTagName('video').length)return;"
                 + "var b=document.createElement('div');"
                 + "b.id='__ics_us_spd';"
                 + "b.textContent='1x';"
                 + "b.style.cssText='position:fixed;right:10px;bottom:76px;z-index:2147483647;background:rgba(0,0,0,0.72);color:#fff;font:bold 13px sans-serif;padding:6px 10px;border-radius:16px;border:1px solid rgba(255,255,255,0.35)';"
-                + "b.onclick=function(){idx=(idx+1)%rates.length;var r=rates[idx];b.textContent=r+'x';var vs=document.querySelectorAll('video');for(var j=0;j<vs.length;j++){try{vs[j].playbackRate=r;}catch(x){}}};"
+                + "b.onclick=function(){idx=(idx+1)%rates.length;var r=rates[idx];b.textContent=r+'x';var vs=document.getElementsByTagName('video');for(var j=0;j<vs.length;j++){try{vs[j].playbackRate=r;}catch(x){}}};"
                 + "document.body&&document.body.appendChild(b);"
                 + "};"
                 + "mk();setInterval(mk,2500);"
@@ -3372,7 +3372,7 @@ public final class IcsUserScripts {
                 + "s.id='__ics_us_ad';"
                 + "s.textContent='ins.adsbygoogle,[id^=\"google_ads\"],[id^=\"div-gpt-ad\"],.ytp-ad-overlay-container,.ytp-ad-text-overlay,ytm-promoted-sparkles-web-renderer,ytm-companion-ad-renderer,ytm-ad-slot-renderer{display:none!important}';"
                 + "(document.head||document.documentElement).appendChild(s);"
-                + "setInterval(function(){var sk=document.querySelector('.ytp-ad-skip-button,.ytp-ad-skip-button-modern,.ytp-skip-ad-button');if(sk)try{sk.click();}catch(x){}},1000);"
+                + "if(/(^|\\.)youtube\\.com$/i.test(location.hostname)){setInterval(function(){var sk=document.querySelector('.ytp-ad-skip-button,.ytp-ad-skip-button-modern,.ytp-skip-ad-button');if(sk)try{sk.click();}catch(x){}},1000);}"
                 + "}";
             out.add(e);
         }
@@ -3602,12 +3602,13 @@ public final class IcsUserScripts {
             if (!inMeta) continue;
             if (l.startsWith("//")) {
                 String rest = l.substring(2).trim();
-                if (rest.startsWith("@name ")) {
-                    String v = rest.substring(6).trim();
-                    if (v.length() > 0) e.name = v;
-                } else if (rest.startsWith("@match ") || rest.startsWith("@include ")) {
-                    String v = rest.substring(rest.indexOf(' ') + 1).trim();
-                    if (v.length() > 0) {
+                String[] kv = rest.split("\\s+", 2);
+                if (kv.length == 2) {
+                    String k = kv[0].trim();
+                    String v = kv[1].trim();
+                    if ("@name".equals(k) && v.length() > 0) {
+                        e.name = v;
+                    } else if (("@match".equals(k) || "@include".equals(k)) && v.length() > 0) {
                         if (matches.length() > 0) matches.append(',');
                         matches.append(v);
                     }
@@ -3660,6 +3661,7 @@ public final class IcsUserScripts {
     public static void showManagerDialog(final Context ctx, final Runnable onChanged) {
         if (ctx == null) return;
         ensureLoaded(ctx);
+        requestStoragePermIfNeeded(ctx);
         final boolean ja = isJa();
         float d = ctx.getResources().getDisplayMetrics().density;
         int pad = (int) (14f * d);
@@ -3730,13 +3732,13 @@ public final class IcsUserScripts {
         AlertDialog.Builder b = new AlertDialog.Builder(ctx);
         b.setTitle(ja ? "UserScript（簡易拡張機能）" : "UserScripts (Mini Extensions)");
         b.setView(scroll);
-        b.setPositiveButton(ja ? "＋ 新規追加" : "+ Add Script", new DialogInterface.OnClickListener() {
+        b.setPositiveButton(ja ? "＋ 新規追加" : "+ Add", new DialogInterface.OnClickListener() {
             @Override
             public void onClick(DialogInterface dialog, int which) {
                 showEditDialog(ctx, null, onChanged);
             }
         });
-        b.setNeutralButton(ja ? ".user.js 読込" : "Import .user.js", new DialogInterface.OnClickListener() {
+        b.setNeutralButton(ja ? ".user.js 読込" : "Import", new DialogInterface.OnClickListener() {
             @Override
             public void onClick(DialogInterface dialog, int which) {
                 showImportFileDialog(ctx, onChanged);
@@ -3848,7 +3850,27 @@ public final class IcsUserScripts {
         b.show();
     }
 
+    private static void requestStoragePermIfNeeded(Context ctx) {
+        if (ctx == null || android.os.Build.VERSION.SDK_INT < 23) return;
+        try {
+            java.lang.reflect.Method mCheck = Context.class.getMethod("checkSelfPermission", String.class);
+            int r1 = ((Integer) mCheck.invoke(ctx, "android.permission.READ_EXTERNAL_STORAGE")).intValue();
+            int r2 = ((Integer) mCheck.invoke(ctx, "android.permission.WRITE_EXTERNAL_STORAGE")).intValue();
+            if (r1 != 0 || r2 != 0) {
+                Context act = ctx;
+                while (act instanceof android.content.ContextWrapper && !(act instanceof android.app.Activity)) {
+                    act = ((android.content.ContextWrapper) act).getBaseContext();
+                }
+                if (act instanceof android.app.Activity) {
+                    java.lang.reflect.Method mReq = android.app.Activity.class.getMethod("requestPermissions", String[].class, int.class);
+                    mReq.invoke(act, new String[] { "android.permission.READ_EXTERNAL_STORAGE", "android.permission.WRITE_EXTERNAL_STORAGE" }, Integer.valueOf(0x4943));
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
     private static void showImportFileDialog(final Context ctx, final Runnable onChanged) {
+        requestStoragePermIfNeeded(ctx);
         final boolean ja = isJa();
         final List<File> found = findUserJsFiles(ctx);
         String[] items = new String[found.size() + 1];
@@ -4056,7 +4078,7 @@ public final class IcsBookmarkIO {
                     String url = unescapeHtml(rawUrl).trim();
                     String lUrl = url.toLowerCase(Locale.US);
                     if (lUrl.startsWith("http://") || lUrl.startsWith("https://") || lUrl.startsWith("ftp://") || lUrl.startsWith("javascript:")) {
-                        String title = unescapeHtml(aText != null ? aText.replaceAll("<[^>]+>", "") : "").trim();
+                        String title = unescapeHtml(aText != null ? aText.replaceAll("<[^>]+>", "") : "").replaceAll("\\s+", " ").trim();
                         if (title.length() == 0) title = url;
                         stack.get(stack.size() - 1).children.add(new ParsedNode(title, url));
                     }
@@ -4120,8 +4142,28 @@ public final class IcsBookmarkIO {
         return out;
     }
 
+    private static void requestStoragePermIfNeeded(Context ctx) {
+        if (ctx == null || android.os.Build.VERSION.SDK_INT < 23) return;
+        try {
+            Method mCheck = Context.class.getMethod("checkSelfPermission", String.class);
+            int r1 = ((Integer) mCheck.invoke(ctx, "android.permission.READ_EXTERNAL_STORAGE")).intValue();
+            int r2 = ((Integer) mCheck.invoke(ctx, "android.permission.WRITE_EXTERNAL_STORAGE")).intValue();
+            if (r1 != 0 || r2 != 0) {
+                Context act = ctx;
+                while (act instanceof android.content.ContextWrapper && !(act instanceof android.app.Activity)) {
+                    act = ((android.content.ContextWrapper) act).getBaseContext();
+                }
+                if (act instanceof android.app.Activity) {
+                    Method mReq = android.app.Activity.class.getMethod("requestPermissions", String[].class, int.class);
+                    mReq.invoke(act, new String[] { "android.permission.READ_EXTERNAL_STORAGE", "android.permission.WRITE_EXTERNAL_STORAGE" }, Integer.valueOf(0x4944));
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
     public static void showDialog(final Context ctx, final ClassLoader cl) {
         if (ctx == null || cl == null) return;
+        requestStoragePermIfNeeded(ctx);
         final boolean ja = isJa();
         String[] opts = new String[] {
             ja ? "HTML からインポート (bookmarks.html)" : "Import from HTML (bookmarks.html)",
@@ -4195,7 +4237,9 @@ public final class IcsBookmarkIO {
         } finally {
             fis.close();
         }
-        return new String(bos.toByteArray(), "UTF-8");
+        String s = new String(bos.toByteArray(), "UTF-8");
+        if (s.length() > 0 && s.charAt(0) == '\uFEFF') s = s.substring(1);
+        return s;
     }
 
     public static void importBookmarksLive(final Context ctx, final ClassLoader cl, final File htmlFile) {
