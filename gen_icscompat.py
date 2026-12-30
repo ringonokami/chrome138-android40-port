@@ -2366,6 +2366,7 @@ public final class IcsMediaConfig {
             "--disable-domain-reliability",
             "--disable-smooth-scrolling",
             "--disable-gpu-shader-disk-cache",
+            "--disable-gpu-program-cache",
             "--disable-vulkan",
             "--disable-notifications",
             "--disable-canvas-aa",
@@ -2378,15 +2379,17 @@ public final class IcsMediaConfig {
             "--disable-breakpad",
             diskCacheFlag,
             mediaCacheFlag,
-            "--disable-features=BackForwardCache,UseWritePixelsYUV,UseAAudioDriver,UseAAudioInput,FeedInteractiveRefresh,InterestFeedV2Autoplay,SpareRendererForSitePerProcess,AndroidWarmUpSpareRendererWithTimeout,Prerender2,Prerender2InNewTab,NoStatePrefetch,PreconnectToSearch,NavigationPredictor,SearchPrefetchServicePrefetching,SearchNavigationPrefetch,LoadingPredictorUseOptimizationGuide,LCPPAutoPreconnectLcpOrigin,OptimizationHints,OptimizationGuideModelDownloading,OptimizationGuideOnDeviceModel,OptimizationGuideFetching,PageEntitiesPageContentAnnotations,PageContentAnnotations,PaintPreviewShowOnStartup,SegmentationPlatform,PreloadMediaEngagementData,CommerceHintAndroid,CommerceMerchantViewer,ContextualPageActions,ShoppingList,PriceChangeModule,PriceInsights,TabResumptionModule,SafetyHub,SafetyHubMagicStack,MagicStackAndroid,Fledge,Topics,BrowsingTopics,AttributionReportingCrossAppWeb,BackgroundFetch,SpeculationRulesPrefetchFuture,AutofillServerCommunication,AutofillEnableAccountWalletStorage,LiveCaption,ReadAnything,ReadAloud,ReadAloudPlayback,LensStandalone,LensCameraAssistedSearch,WebFeed,HistoryEmbeddings,Compose,TabOrganization,AuxiliarySearchDonation,ContextualSearch,WebPayments,PrivacySandboxAdsAPIsOverride,PrivacySandboxSettings4,TrackingProtection3pcd,MediaRouter,CastMediaRouteProvider,DialMediaRouteProvider"
+            "--disable-features=BackForwardCache,UseWritePixelsYUV,UseAAudioDriver,UseAAudioInput,FeedInteractiveRefresh,InterestFeedV2Autoplay,SpareRendererForSitePerProcess,AndroidWarmUpSpareRendererWithTimeout,Prerender2,Prerender2InNewTab,NoStatePrefetch,PreconnectToSearch,NavigationPredictor,SearchPrefetchServicePrefetching,SearchNavigationPrefetch,LoadingPredictorUseOptimizationGuide,LCPPAutoPreconnectLcpOrigin,OptimizationHints,OptimizationGuideModelDownloading,OptimizationGuideOnDeviceModel,OptimizationGuideFetching,PageEntitiesPageContentAnnotations,PageContentAnnotations,PaintPreviewShowOnStartup,SegmentationPlatform,PreloadMediaEngagementData,CommerceHintAndroid,CommerceMerchantViewer,ContextualPageActions,ShoppingList,PriceChangeModule,PriceInsights,TabResumptionModule,SafetyHub,SafetyHubMagicStack,MagicStackAndroid,Fledge,Topics,BrowsingTopics,AttributionReportingCrossAppWeb,BackgroundFetch,SpeculationRulesPrefetchFuture,AutofillServerCommunication,AutofillEnableAccountWalletStorage,AutofillPredictionImprovements,LiveCaption,ReadAnything,ReadAloud,ReadAloudPlayback,LensStandalone,LensCameraAssistedSearch,WebFeed,HistoryEmbeddings,Compose,TabOrganization,AuxiliarySearchDonation,AuxiliarySearch,ContextualSearch,WebPayments,PrivacySandboxAdsAPIsOverride,PrivacySandboxSettings4,TrackingProtection3pcd,MediaRouter,CastMediaRouteProvider,DialMediaRouteProvider,AndroidTabDeclutter,AndroidTabDeclutterArchiveAllButActiveTab,SafeBrowsingHashPrefixRealTimeLookups,PasswordLeakDetection,PlusAddressesEnabled,EducationalTipModule,AppSpecificHistory,HistoryOptInEducationalTip,NetworkTimeServiceQuerying,Prewarm,Glic,SyncEnableContactInfoDataType,ReportingApiEnableEnterpriseCookieIssues"
                 + (isDiscoverEnabled() ? "" : ",InterestFeedV2")
                 + (isYtBgPlayEnabled() ? ",PauseBackgroundMutedAudio" : "")
         };
         if (veryLowRam || Build.VERSION.SDK_INT < 19) {
             if (!list.contains("--enable-low-end-device-mode")) list.add("--enable-low-end-device-mode");
         }
-        if (veryLowRam) {
+        if (veryLowRam || Build.VERSION.SDK_INT < 19 || (getTotalRamKb() > 0 && getTotalRamKb() <= 1572864L)) {
             if (!list.contains("--js-flags=--optimize-for-size")) list.add("--js-flags=--optimize-for-size");
+        }
+        if (veryLowRam) {
             String[] lowRamGpu = new String[] {
                 "--gpu-rasterization-msaa-sample-count=0",
                 "--default-tile-width=256",
@@ -2453,7 +2456,7 @@ public final class IcsMediaConfig {
         if (prefScreen == null || ctx == null) return;
         init(ctx);
         try {
-            ClassLoader cl = prefScreen.getClass().getClassLoader();
+            final ClassLoader cl = prefScreen.getClass().getClassLoader();
             Class<?> prefCls = cl.loadClass("androidx.preference.Preference");
             Class<?> switchCls = cl.loadClass("org.chromium.components.browser_ui.settings.ChromeSwitchPreference");
             // Deduplicate if MainSettings.f2() is ever called more than once on the same PreferenceScreen
@@ -2476,6 +2479,12 @@ public final class IcsMediaConfig {
             try {
                 fListener = prefCls.getField("I");
                 listenerCls = fListener.getType();
+            } catch (Throwable ignored) {}
+            java.lang.reflect.Field fClickListener = null;
+            Class<?> clickListenerCls = null;
+            try {
+                fClickListener = prefCls.getField("J");
+                clickListenerCls = fClickListener.getType();
             } catch (Throwable ignored) {}
 
             // Group our custom Android 4.0 Port switches under a dedicated Material 3 section header!
@@ -2695,6 +2704,61 @@ public final class IcsMediaConfig {
                 mAddPref.invoke(addTarget, sw);
                 android.util.Log.i("IcsMediaConfig", "Attached YouTube Background Playback toggle (checked=" + checked + ")");
             }
+            // 7) UserScript (Mini Extensions) Manager row
+            {
+                final Object usPref = prefCls.getConstructor(Context.class, android.util.AttributeSet.class).newInstance(ctx, null);
+                final Method fSetSummary = mSetSummary;
+                final boolean fIsJa = isJa;
+                mSetKey.invoke(usPref, "ics_userscripts");
+                mSetTitle.invoke(usPref, isJa ? "UserScript（簡易拡張機能）" : "UserScripts (Mini Extensions)");
+                mSetSummary.invoke(usPref, IcsUserScripts.getSummaryText(ctx, isJa));
+                mSetEnabled.invoke(usPref, Boolean.TRUE);
+                if (fOrder != null) { try { fOrder.setInt(usPref, 1004); } catch (Throwable ignored) {} }
+                if (fClickListener != null && clickListenerCls != null) {
+                    try {
+                        Object proxy = Proxy.newProxyInstance(cl, new Class<?>[] { clickListenerCls }, new InvocationHandler() {
+                            @Override
+                            public Object invoke(Object p, Method m, Object[] args) {
+                                IcsUserScripts.showManagerDialog(ctx, new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        try { fSetSummary.invoke(usPref, IcsUserScripts.getSummaryText(ctx, fIsJa)); } catch (Throwable ignored) {}
+                                    }
+                                });
+                                return Boolean.TRUE;
+                            }
+                        });
+                        fClickListener.set(usPref, proxy);
+                    } catch (Throwable ignored) {}
+                }
+                mAddPref.invoke(addTarget, usPref);
+                android.util.Log.i("IcsMediaConfig", "Attached UserScripts manager row");
+            }
+            // 8) Bookmark HTML Import / Export row
+            {
+                Object bmPref = prefCls.getConstructor(Context.class, android.util.AttributeSet.class).newInstance(ctx, null);
+                mSetKey.invoke(bmPref, "ics_bookmark_html_io");
+                mSetTitle.invoke(bmPref, isJa ? "ブックマーク HTML インポート / エクスポート" : "Bookmark HTML Import / Export");
+                mSetSummary.invoke(bmPref, isJa
+                    ? "PC 版 Chrome 等の bookmarks.html から一括読み込み・書き出し（即時反映）"
+                    : "Import or export standard bookmarks.html directly (no Google account needed)");
+                mSetEnabled.invoke(bmPref, Boolean.TRUE);
+                if (fOrder != null) { try { fOrder.setInt(bmPref, 1005); } catch (Throwable ignored) {} }
+                if (fClickListener != null && clickListenerCls != null) {
+                    try {
+                        Object proxy = Proxy.newProxyInstance(cl, new Class<?>[] { clickListenerCls }, new InvocationHandler() {
+                            @Override
+                            public Object invoke(Object p, Method m, Object[] args) {
+                                IcsBookmarkIO.showDialog(ctx, cl);
+                                return Boolean.TRUE;
+                            }
+                        });
+                        fClickListener.set(bmPref, proxy);
+                    } catch (Throwable ignored) {}
+                }
+                mAddPref.invoke(addTarget, bmPref);
+                android.util.Log.i("IcsMediaConfig", "Attached Bookmark HTML Import/Export row");
+            }
         } catch (Throwable t) {
             android.util.Log.w("IcsMediaConfig", "attachSettingsToggle failed", t);
         }
@@ -2887,13 +2951,46 @@ public final class IcsMediaConfig {
         }
     }
 
-    public static void onWebContentsYoutubeReady(java.lang.ref.WeakReference<?> wcRef) {
-        if (wcRef == null || !isYtBgPlayEnabled()) return;
-        Object wc = wcRef.get();
-        String spec = getYoutubeSpec(wc);
-        if (spec != null) {
-            evalYoutubeBgScript(wc, spec, true);
+    public static String getWebContentsUrlSpec(Object wc) {
+        if (wc == null) return null;
+        initWcReflect(wc);
+        if (sWcIsDestroyed == null || sWcGetVisUrl == null || sGurlGetSpec == null) return null;
+        try {
+            if (Boolean.TRUE.equals(sWcIsDestroyed.invoke(wc))) return null;
+            Object gurl = sWcGetVisUrl.invoke(wc);
+            if (gurl == null) return null;
+            return (String) sGurlGetSpec.invoke(gurl);
+        } catch (Throwable ignored) {
+            return null;
         }
+    }
+
+    public static void evalJavaScriptUrl(Object wc, String jsUrl) {
+        if (wc == null || jsUrl == null) return;
+        initWcReflect(wc);
+        if (sWcGetNav == null || sNavLoadUrl == null || sLoadUrlCtor == null) return;
+        try {
+            if (sWcIsDestroyed != null && Boolean.TRUE.equals(sWcIsDestroyed.invoke(wc))) return;
+            Object nav = sWcGetNav.invoke(wc);
+            if (nav == null) return;
+            Object params = sLoadUrlCtor.newInstance(jsUrl, Integer.valueOf(2));
+            sNavLoadUrl.invoke(nav, params);
+        } catch (Throwable t) {
+            android.util.Log.w("IcsMediaConfig", "evalJavaScriptUrl failed", t);
+        }
+    }
+
+    public static void onWebContentsYoutubeReady(java.lang.ref.WeakReference<?> wcRef) {
+        if (wcRef == null) return;
+        Object wc = wcRef.get();
+        if (wc == null) return;
+        if (isYtBgPlayEnabled()) {
+            String spec = getYoutubeSpec(wc);
+            if (spec != null) {
+                evalYoutubeBgScript(wc, spec, true);
+            }
+        }
+        IcsUserScripts.onDocumentLoaded(wc);
     }
 
     public static void onWebContentsMediaState(java.lang.ref.WeakReference<?> wcRef, boolean playing) {
@@ -3141,6 +3238,1255 @@ public class IcsScaledSurfaceView extends SurfaceView {
             );
         } else {
             super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+        }
+    }
+}
+""")
+
+# =========================================================================
+# 5c. IcsUserScripts (Tampermonkey-style UserScript / Mini-Extension Manager & Safe Engine)
+# =========================================================================
+add("j$/media/IcsUserScripts.java", r"""
+package j$.media;
+
+import android.app.AlertDialog;
+import android.content.Context;
+import android.content.DialogInterface;
+import android.graphics.Typeface;
+import android.os.Environment;
+import android.util.Log;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.CheckBox;
+import android.widget.CompoundButton;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.regex.Pattern;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+public final class IcsUserScripts {
+    private static final String TAG = "IcsUserScripts";
+    private static final String STORE_FILE = "ics_userscripts_v1.json";
+
+    public static final class ScriptEntry {
+        public String id;
+        public String name;
+        public String match;
+        public String code;
+        public boolean enabled;
+        public boolean builtin;
+    }
+
+    private static final Object sLock = new Object();
+    private static boolean sLoaded = false;
+    private static volatile boolean sHasEnabled = false;
+    private static final ArrayList<ScriptEntry> sScripts = new ArrayList<ScriptEntry>();
+
+    private static boolean isJa() {
+        return Locale.getDefault() != null && "ja".equals(Locale.getDefault().getLanguage());
+    }
+
+    private static void addBuiltinPresets(List<ScriptEntry> out) {
+        boolean ja = isJa();
+        {
+            ScriptEntry e = new ScriptEntry();
+            e.id = "builtin_dark";
+            e.name = ja ? "強制ダークモード" : "Force Dark Mode";
+            e.match = "*";
+            e.enabled = false;
+            e.builtin = true;
+            e.code =
+                "if(!document.getElementById('__ics_us_dark')){"
+                + "var s=document.createElement('style');"
+                + "s.id='__ics_us_dark';"
+                + "s.textContent='html{background:#fff!important;filter:invert(92%) hue-rotate(180deg)!important;min-height:100%}img,video,picture,canvas,svg,iframe{filter:invert(100%) hue-rotate(180deg)!important}';"
+                + "(document.head||document.documentElement).appendChild(s);"
+                + "document.documentElement.setAttribute('data-ics-dark','1');"
+                + "}";
+            out.add(e);
+        }
+        {
+            ScriptEntry e = new ScriptEntry();
+            e.id = "builtin_copy";
+            e.name = ja ? "コピー・選択・右クリック制限を解除" : "Unlock Copy & Text Selection";
+            e.match = "*";
+            e.enabled = false;
+            e.builtin = true;
+            e.code =
+                "if(!document.getElementById('__ics_us_copy')){"
+                + "var s=document.createElement('style');"
+                + "s.id='__ics_us_copy';"
+                + "s.textContent='*{-webkit-user-select:text!important;user-select:text!important;-webkit-touch-callout:default!important}';"
+                + "(document.head||document.documentElement).appendChild(s);"
+                + "var evs=['copy','cut','selectstart','contextmenu','dragstart'];"
+                + "for(var i=0;i<evs.length;i++){document.addEventListener(evs[i],function(ev){ev.stopPropagation();},true);}"
+                + "}";
+            out.add(e);
+        }
+        {
+            ScriptEntry e = new ScriptEntry();
+            e.id = "builtin_speed";
+            e.name = ja ? "動画再生速度ボタン (0.75x〜2x)" : "Video Speed Button (0.75x-2x)";
+            e.match = "*";
+            e.enabled = false;
+            e.builtin = true;
+            e.code =
+                "if(!document.getElementById('__ics_us_spd')){"
+                + "var rates=[1,1.25,1.5,2,0.75],idx=0;"
+                + "var mk=function(){"
+                + "if(document.getElementById('__ics_us_spd')||!document.querySelector('video'))return;"
+                + "var b=document.createElement('div');"
+                + "b.id='__ics_us_spd';"
+                + "b.textContent='1x';"
+                + "b.style.cssText='position:fixed;right:10px;bottom:76px;z-index:2147483647;background:rgba(0,0,0,0.72);color:#fff;font:bold 13px sans-serif;padding:6px 10px;border-radius:16px;border:1px solid rgba(255,255,255,0.35)';"
+                + "b.onclick=function(){idx=(idx+1)%rates.length;var r=rates[idx];b.textContent=r+'x';var vs=document.querySelectorAll('video');for(var j=0;j<vs.length;j++){try{vs[j].playbackRate=r;}catch(x){}}};"
+                + "document.body&&document.body.appendChild(b);"
+                + "};"
+                + "mk();setInterval(mk,2500);"
+                + "}";
+            out.add(e);
+        }
+        {
+            ScriptEntry e = new ScriptEntry();
+            e.id = "builtin_adhide";
+            e.name = ja ? "簡易広告・ポップアップ非表示" : "Basic Ad & Overlay Hider";
+            e.match = "*";
+            e.enabled = false;
+            e.builtin = true;
+            e.code =
+                "if(!document.getElementById('__ics_us_ad')){"
+                + "var s=document.createElement('style');"
+                + "s.id='__ics_us_ad';"
+                + "s.textContent='ins.adsbygoogle,[id^=\"google_ads\"],[id^=\"div-gpt-ad\"],.ytp-ad-overlay-container,.ytp-ad-text-overlay,ytm-promoted-sparkles-web-renderer,ytm-companion-ad-renderer,ytm-ad-slot-renderer{display:none!important}';"
+                + "(document.head||document.documentElement).appendChild(s);"
+                + "setInterval(function(){var sk=document.querySelector('.ytp-ad-skip-button,.ytp-ad-skip-button-modern,.ytp-skip-ad-button');if(sk)try{sk.click();}catch(x){}},1000);"
+                + "}";
+            out.add(e);
+        }
+    }
+
+    private static File getStoreFile(Context ctx) {
+        Context c = (ctx != null) ? ctx.getApplicationContext() : IcsMediaConfig.getAppContext();
+        if (c == null) return null;
+        return new File(c.getFilesDir(), STORE_FILE);
+    }
+
+    private static void recomputeHasEnabledLocked() {
+        boolean any = false;
+        for (int i = 0; i < sScripts.size(); i++) {
+            if (sScripts.get(i).enabled) { any = true; break; }
+        }
+        sHasEnabled = any;
+    }
+
+    private static void ensureLoaded(Context ctx) {
+        if (sLoaded) return;
+        synchronized (sLock) {
+            if (sLoaded) return;
+            sScripts.clear();
+            File f = getStoreFile(ctx);
+            boolean loadedFromDisk = false;
+            if (f != null && f.exists() && f.length() > 0) {
+                try {
+                    String raw = readTextFile(f, 2 * 1024 * 1024);
+                    JSONArray arr = new JSONArray(raw);
+                    for (int i = 0; i < arr.length(); i++) {
+                        JSONObject o = arr.optJSONObject(i);
+                        if (o == null) continue;
+                        ScriptEntry e = new ScriptEntry();
+                        e.id = o.optString("id", "us_" + i);
+                        e.name = o.optString("name", "Script");
+                        e.match = o.optString("match", "*");
+                        e.code = o.optString("code", "");
+                        e.enabled = o.optBoolean("enabled", false);
+                        e.builtin = o.optBoolean("builtin", false);
+                        if (e.code.length() > 0) sScripts.add(e);
+                    }
+                    loadedFromDisk = !sScripts.isEmpty();
+                } catch (Throwable t) {
+                    Log.w(TAG, "Failed to load userscripts", t);
+                }
+            }
+            if (!loadedFromDisk) {
+                addBuiltinPresets(sScripts);
+            }
+            recomputeHasEnabledLocked();
+            sLoaded = true;
+        }
+    }
+
+    private static void saveLocked(Context ctx) {
+        recomputeHasEnabledLocked();
+        File f = getStoreFile(ctx);
+        if (f == null) return;
+        try {
+            JSONArray arr = new JSONArray();
+            for (int i = 0; i < sScripts.size(); i++) {
+                ScriptEntry e = sScripts.get(i);
+                JSONObject o = new JSONObject();
+                o.put("id", e.id);
+                o.put("name", e.name);
+                o.put("match", e.match);
+                o.put("code", e.code);
+                o.put("enabled", e.enabled);
+                o.put("builtin", e.builtin);
+                arr.put(o);
+            }
+            byte[] data = arr.toString().getBytes("UTF-8");
+            FileOutputStream fos = new FileOutputStream(f);
+            try { fos.write(data); fos.flush(); } finally { fos.close(); }
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed to save userscripts", t);
+        }
+    }
+
+    public static String getSummaryText(Context ctx, boolean ja) {
+        ensureLoaded(ctx);
+        int total, on = 0;
+        synchronized (sLock) {
+            total = sScripts.size();
+            for (int i = 0; i < total; i++) {
+                if (sScripts.get(i).enabled) on++;
+            }
+        }
+        return ja
+            ? ("有効: " + on + "件 / 合計 " + total + "件（タップしてスクリプト管理・.user.js 追加）")
+            : ("Active: " + on + " / " + total + " scripts (tap to manage or import .user.js)");
+    }
+
+    private static boolean matchSinglePattern(String pat, String url) {
+        if (pat == null) return false;
+        String p = pat.trim();
+        if (p.length() == 0) return false;
+        if ("*".equals(p) || "<all_urls>".equals(p) || "*://*/*".equals(p)) return true;
+        String lUrl = url.toLowerCase(Locale.US);
+        String lPat = p.toLowerCase(Locale.US);
+        if (lPat.indexOf('*') < 0 && lPat.indexOf("://") < 0) {
+            return lUrl.indexOf(lPat) >= 0;
+        }
+        StringBuilder rx = new StringBuilder();
+        rx.append('^');
+        for (int i = 0; i < lPat.length(); i++) {
+            char c = lPat.charAt(i);
+            if (c == '*') {
+                rx.append(".*");
+            } else if ("\\.[]{}()+-?^$|".indexOf(c) >= 0) {
+                rx.append('\\').append(c);
+            } else {
+                rx.append(c);
+            }
+        }
+        rx.append('$');
+        try {
+            return Pattern.compile(rx.toString()).matcher(lUrl).matches();
+        } catch (Throwable ignored) {
+            return lUrl.indexOf(lPat.replace("*", "")) >= 0;
+        }
+    }
+
+    private static boolean matchesUrl(String matchSpec, String url) {
+        if (url == null) return false;
+        if (!url.startsWith("http://") && !url.startsWith("https://")) return false;
+        if (matchSpec == null || matchSpec.trim().length() == 0) return true;
+        String[] parts = matchSpec.split("[,\\r\\n]+");
+        for (int i = 0; i < parts.length; i++) {
+            if (matchSinglePattern(parts[i], url)) return true;
+        }
+        return false;
+    }
+
+    private static String encodeJsForUrl(String js) {
+        try {
+            byte[] bytes = js.getBytes("UTF-8");
+            StringBuilder sb = new StringBuilder(bytes.length + 64);
+            final char[] hex = "0123456789ABCDEF".toCharArray();
+            for (int i = 0; i < bytes.length; i++) {
+                int b = bytes[i] & 0xFF;
+                if (b == '%' || b == '#' || b == '?' || b == '\r' || b == '\n' || b == '\t' || b < 0x20 || b > 0x7E) {
+                    if (b == '\r') {
+                        sb.append(' ');
+                    } else {
+                        sb.append('%').append(hex[(b >> 4) & 0xF]).append(hex[b & 0xF]);
+                    }
+                } else {
+                    sb.append((char) b);
+                }
+            }
+            return sb.toString();
+        } catch (Throwable ignored) {
+            return js.replace("%", "%25").replace("#", "%23").replace("?", "%3F").replace("\r", " ").replace("\n", "%0A");
+        }
+    }
+
+    public static void onDocumentLoaded(Object wc) {
+        if (wc == null) return;
+        ensureLoaded(IcsMediaConfig.getAppContext());
+        if (!sHasEnabled) return;
+        String url = IcsMediaConfig.getWebContentsUrlSpec(wc);
+        if (url == null || (!url.startsWith("http://") && !url.startsWith("https://"))) return;
+
+        ArrayList<ScriptEntry> matched = null;
+        synchronized (sLock) {
+            for (int i = 0; i < sScripts.size(); i++) {
+                ScriptEntry e = sScripts.get(i);
+                if (e.enabled && e.code != null && e.code.length() > 0 && matchesUrl(e.match, url)) {
+                    if (matched == null) matched = new ArrayList<ScriptEntry>();
+                    matched.add(e);
+                }
+            }
+        }
+        if (matched == null || matched.isEmpty()) return;
+
+        StringBuilder js = new StringBuilder();
+        js.append("void((function(){if(!window.__icsUsRun)window.__icsUsRun={};");
+        for (int i = 0; i < matched.size(); i++) {
+            ScriptEntry e = matched.get(i);
+            String safeId = e.id.replace("'", "").replace("\"", "").replace("\\\\", "");
+            js.append("if(!window.__icsUsRun['").append(safeId).append("']){window.__icsUsRun['").append(safeId).append("']=1;try{");
+            js.append(e.code);
+            js.append("\n}catch(e){console.warn('IcsUserScript:',e);}}");
+        }
+        js.append("})())");
+
+        String jsUrl = "javascript:" + encodeJsForUrl(js.toString());
+        Log.i(TAG, "Injecting " + matched.size() + " UserScript(s) into " + url);
+        IcsMediaConfig.evalJavaScriptUrl(wc, jsUrl);
+    }
+
+    private static String readTextFile(File f, int maxBytes) throws Exception {
+        FileInputStream fis = new FileInputStream(f);
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        try {
+            byte[] buf = new byte[8192];
+            int total = 0, n;
+            while ((n = fis.read(buf)) > 0) {
+                total += n;
+                if (total > maxBytes) break;
+                bos.write(buf, 0, n);
+            }
+        } finally {
+            fis.close();
+        }
+        String s = new String(bos.toByteArray(), "UTF-8");
+        if (s.length() > 0 && s.charAt(0) == '\uFEFF') s = s.substring(1);
+        return s;
+    }
+
+    private static ScriptEntry parseUserJsText(String filename, String content) {
+        ScriptEntry e = new ScriptEntry();
+        e.id = "custom_" + System.currentTimeMillis();
+        e.name = filename;
+        e.enabled = true;
+        e.builtin = false;
+        e.code = content;
+        StringBuilder matches = new StringBuilder();
+        String[] lines = content.split("\\r?\\n");
+        boolean inMeta = false;
+        for (int i = 0; i < lines.length && i < 80; i++) {
+            String l = lines[i].trim();
+            if (l.indexOf("==UserScript==") >= 0) { inMeta = true; continue; }
+            if (l.indexOf("==/UserScript==") >= 0) break;
+            if (!inMeta) continue;
+            if (l.startsWith("//")) {
+                String rest = l.substring(2).trim();
+                if (rest.startsWith("@name ")) {
+                    String v = rest.substring(6).trim();
+                    if (v.length() > 0) e.name = v;
+                } else if (rest.startsWith("@match ") || rest.startsWith("@include ")) {
+                    String v = rest.substring(rest.indexOf(' ') + 1).trim();
+                    if (v.length() > 0) {
+                        if (matches.length() > 0) matches.append(',');
+                        matches.append(v);
+                    }
+                }
+            }
+        }
+        e.match = (matches.length() > 0) ? matches.toString() : "*";
+        return e;
+    }
+
+    private static List<File> findUserJsFiles(Context ctx) {
+        ArrayList<File> out = new ArrayList<File>();
+        HashSet<String> seen = new HashSet<String>();
+        ArrayList<File> dirs = new ArrayList<File>();
+        try { dirs.add(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)); } catch (Throwable ignored) {}
+        try {
+            File ext = Environment.getExternalStorageDirectory();
+            if (ext != null) {
+                dirs.add(new File(ext, "Download"));
+                dirs.add(new File(ext, "Downloads"));
+                dirs.add(ext);
+            }
+        } catch (Throwable ignored) {}
+        dirs.add(new File("/sdcard/Download"));
+        dirs.add(new File("/sdcard"));
+        try {
+            File appExt = ctx.getExternalFilesDir(null);
+            if (appExt != null) dirs.add(appExt);
+        } catch (Throwable ignored) {}
+
+        for (int i = 0; i < dirs.size(); i++) {
+            File d = dirs.get(i);
+            if (d == null || !d.isDirectory()) continue;
+            File[] files = d.listFiles();
+            if (files == null) continue;
+            for (int j = 0; j < files.length; j++) {
+                File f = files[j];
+                if (f == null || !f.isFile()) continue;
+                String n = f.getName().toLowerCase(Locale.US);
+                if (n.endsWith(".user.js") || n.endsWith(".js")) {
+                    String key;
+                    try { key = f.getCanonicalPath(); } catch (Throwable ignored) { key = f.getAbsolutePath(); }
+                    if (seen.add(key)) out.add(f);
+                }
+            }
+        }
+        return out;
+    }
+
+    public static void showManagerDialog(final Context ctx, final Runnable onChanged) {
+        if (ctx == null) return;
+        ensureLoaded(ctx);
+        final boolean ja = isJa();
+        float d = ctx.getResources().getDisplayMetrics().density;
+        int pad = (int) (14f * d);
+
+        ScrollView scroll = new ScrollView(ctx);
+        LinearLayout listLayout = new LinearLayout(ctx);
+        listLayout.setOrientation(LinearLayout.VERTICAL);
+        listLayout.setPadding(pad, (int) (6f * d), pad, (int) (6f * d));
+
+        final ArrayList<ScriptEntry> snapshot;
+        synchronized (sLock) {
+            snapshot = new ArrayList<ScriptEntry>(sScripts);
+        }
+
+        final AlertDialog[] dlgRef = new AlertDialog[1];
+
+        for (int i = 0; i < snapshot.size(); i++) {
+            final ScriptEntry entry = snapshot.get(i);
+            LinearLayout row = new LinearLayout(ctx);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0, (int) (6f * d), 0, (int) (6f * d));
+
+            CheckBox cb = new CheckBox(ctx);
+            cb.setChecked(entry.enabled);
+            cb.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+                @Override
+                public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
+                    synchronized (sLock) {
+                        entry.enabled = isChecked;
+                        saveLocked(ctx);
+                    }
+                    if (onChanged != null) onChanged.run();
+                }
+            });
+            row.addView(cb);
+
+            LinearLayout textCol = new LinearLayout(ctx);
+            textCol.setOrientation(LinearLayout.VERTICAL);
+            textCol.setPadding((int) (6f * d), 0, 0, 0);
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            textCol.setLayoutParams(tlp);
+
+            TextView tvTitle = new TextView(ctx);
+            tvTitle.setText(entry.name);
+            tvTitle.setTextSize(15f);
+            textCol.addView(tvTitle);
+
+            TextView tvSub = new TextView(ctx);
+            tvSub.setText((entry.builtin ? (ja ? "[内蔵] " : "[Built-in] ") : (ja ? "[カスタム] " : "[Custom] ")) + "URL: " + entry.match);
+            tvSub.setTextSize(12f);
+            tvSub.setTextColor(0xFF777777);
+            textCol.addView(tvSub);
+
+            textCol.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (dlgRef[0] != null) dlgRef[0].dismiss();
+                    showEditDialog(ctx, entry, onChanged);
+                }
+            });
+            row.addView(textCol);
+            listLayout.addView(row);
+        }
+
+        scroll.addView(listLayout);
+
+        AlertDialog.Builder b = new AlertDialog.Builder(ctx);
+        b.setTitle(ja ? "UserScript（簡易拡張機能）" : "UserScripts (Mini Extensions)");
+        b.setView(scroll);
+        b.setPositiveButton(ja ? "＋ 新規追加" : "+ Add Script", new DialogInterface.OnClickListener() {
+            @Override
+            public void onClick(DialogInterface dialog, int which) {
+                showEditDialog(ctx, null, onChanged);
+            }
+        });
+        b.setNeutralButton(ja ? ".user.js 読込" : "Import .user.js", new DialogInterface.OnClickListener() {
+            @Override
+            public void onClick(DialogInterface dialog, int which) {
+                showImportFileDialog(ctx, onChanged);
+            }
+        });
+        b.setNegativeButton(ja ? "閉じる" : "Close", null);
+        dlgRef[0] = b.show();
+    }
+
+    private static void showEditDialog(final Context ctx, final ScriptEntry existing, final Runnable onChanged) {
+        final boolean ja = isJa();
+        float d = ctx.getResources().getDisplayMetrics().density;
+        int pad = (int) (14f * d);
+
+        ScrollView sv = new ScrollView(ctx);
+        LinearLayout ll = new LinearLayout(ctx);
+        ll.setOrientation(LinearLayout.VERTICAL);
+        ll.setPadding(pad, pad, pad, pad);
+
+        TextView l1 = new TextView(ctx);
+        l1.setText(ja ? "スクリプト名" : "Script Name");
+        ll.addView(l1);
+        final EditText etName = new EditText(ctx);
+        etName.setSingleLine(true);
+        etName.setHint(ja ? "例: 広告非表示" : "e.g. Custom Tweaks");
+        if (existing != null) etName.setText(existing.name);
+        ll.addView(etName);
+
+        TextView l2 = new TextView(ctx);
+        l2.setText(ja ? "対象 URL パターン（* で全サイト、カンマ区切り可）" : "Match URL Pattern (* for all sites, comma-separated)");
+        ll.addView(l2);
+        final EditText etMatch = new EditText(ctx);
+        etMatch.setSingleLine(true);
+        etMatch.setHint("*  or  *youtube.com*,*example.com*");
+        etMatch.setText(existing != null ? existing.match : "*");
+        ll.addView(etMatch);
+
+        TextView l3 = new TextView(ctx);
+        l3.setText(ja ? "JavaScript コード" : "JavaScript Code");
+        ll.addView(l3);
+        final EditText etCode = new EditText(ctx);
+        etCode.setTypeface(Typeface.MONOSPACE);
+        etCode.setTextSize(12.5f);
+        etCode.setMinLines(6);
+        etCode.setGravity(Gravity.TOP | Gravity.LEFT);
+        etCode.setHint("document.body.style.background='#111';");
+        if (existing != null) etCode.setText(existing.code);
+        ll.addView(etCode);
+
+        sv.addView(ll);
+
+        AlertDialog.Builder b = new AlertDialog.Builder(ctx);
+        b.setTitle(existing == null ? (ja ? "新規 UserScript 追加" : "Add UserScript") : (ja ? "UserScript 編集" : "Edit UserScript"));
+        b.setView(sv);
+        b.setPositiveButton(ja ? "保存" : "Save", new DialogInterface.OnClickListener() {
+            @Override
+            public void onClick(DialogInterface dialog, int which) {
+                String nm = etName.getText().toString().trim();
+                String mt = etMatch.getText().toString().trim();
+                String cd = etCode.getText().toString().trim();
+                if (cd.length() == 0) {
+                    Toast.makeText(ctx, ja ? "JavaScript コードを入力してください" : "Please enter JavaScript code", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                if (nm.length() == 0) nm = ja ? "カスタムスクリプト" : "Custom Script";
+                if (mt.length() == 0) mt = "*";
+                synchronized (sLock) {
+                    if (existing != null) {
+                        existing.name = nm;
+                        existing.match = mt;
+                        existing.code = cd;
+                    } else {
+                        ScriptEntry ne = new ScriptEntry();
+                        ne.id = "custom_" + System.currentTimeMillis();
+                        ne.name = nm;
+                        ne.match = mt;
+                        ne.code = cd;
+                        ne.enabled = true;
+                        ne.builtin = false;
+                        sScripts.add(ne);
+                    }
+                    saveLocked(ctx);
+                }
+                if (onChanged != null) onChanged.run();
+                Toast.makeText(ctx, ja ? "保存しました（次のページ読込から反映）" : "Saved (applies on next page load)", Toast.LENGTH_SHORT).show();
+                showManagerDialog(ctx, onChanged);
+            }
+        });
+        if (existing != null && !existing.builtin) {
+            b.setNeutralButton(ja ? "削除" : "Delete", new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface dialog, int which) {
+                    synchronized (sLock) {
+                        sScripts.remove(existing);
+                        saveLocked(ctx);
+                    }
+                    if (onChanged != null) onChanged.run();
+                    Toast.makeText(ctx, ja ? "削除しました" : "Deleted", Toast.LENGTH_SHORT).show();
+                    showManagerDialog(ctx, onChanged);
+                }
+            });
+        }
+        b.setNegativeButton(ja ? "キャンセル" : "Cancel", new DialogInterface.OnClickListener() {
+            @Override
+            public void onClick(DialogInterface dialog, int which) {
+                showManagerDialog(ctx, onChanged);
+            }
+        });
+        b.show();
+    }
+
+    private static void showImportFileDialog(final Context ctx, final Runnable onChanged) {
+        final boolean ja = isJa();
+        final List<File> found = findUserJsFiles(ctx);
+        String[] items = new String[found.size() + 1];
+        for (int i = 0; i < found.size(); i++) {
+            items[i] = found.get(i).getName() + " (" + found.get(i).getParent() + ")";
+        }
+        items[found.size()] = ja ? "ファイルパスを直接入力..." : "Enter file path manually...";
+
+        new AlertDialog.Builder(ctx)
+            .setTitle(ja ? ".user.js ファイルを選択" : "Select .user.js File")
+            .setItems(items, new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface dialog, int which) {
+                    if (which < found.size()) {
+                        importUserJsFile(ctx, found.get(which), onChanged);
+                    } else {
+                        final EditText et = new EditText(ctx);
+                        et.setSingleLine(true);
+                        et.setText("/sdcard/Download/");
+                        new AlertDialog.Builder(ctx)
+                            .setTitle(ja ? ".user.js のパスを入力" : "Enter .user.js Path")
+                            .setView(et)
+                            .setPositiveButton(ja ? "読み込む" : "Import", new DialogInterface.OnClickListener() {
+                                @Override
+                                public void onClick(DialogInterface d2, int w2) {
+                                    importUserJsFile(ctx, new File(et.getText().toString().trim()), onChanged);
+                                }
+                            })
+                            .setNegativeButton(ja ? "キャンセル" : "Cancel", null)
+                            .show();
+                    }
+                }
+            })
+            .setNegativeButton(ja ? "戻る" : "Back", new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface dialog, int which) {
+                    showManagerDialog(ctx, onChanged);
+                }
+            })
+            .show();
+    }
+
+    private static void importUserJsFile(Context ctx, File f, Runnable onChanged) {
+        boolean ja = isJa();
+        if (f == null || !f.isFile()) {
+            Toast.makeText(ctx, ja ? "ファイルが見つかりません: " + (f != null ? f.getPath() : "") : "File not found", Toast.LENGTH_LONG).show();
+            return;
+        }
+        try {
+            String raw = readTextFile(f, 512 * 1024);
+            ScriptEntry ne = parseUserJsText(f.getName(), raw);
+            synchronized (sLock) {
+                sScripts.add(ne);
+                saveLocked(ctx);
+            }
+            if (onChanged != null) onChanged.run();
+            Toast.makeText(ctx, (ja ? "追加しました: " : "Imported: ") + ne.name, Toast.LENGTH_LONG).show();
+            showManagerDialog(ctx, onChanged);
+        } catch (Throwable t) {
+            Toast.makeText(ctx, (ja ? "読み込み失敗: " : "Import failed: ") + t.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+}
+""")
+
+# =========================================================================
+# 5d. IcsBookmarkIO (Live Netscape bookmarks.html Import & Export directly via Chrome BookmarkModel!)
+# =========================================================================
+add("j$/media/IcsBookmarkIO.java", r"""
+package j$.media;
+
+import android.app.AlertDialog;
+import android.content.Context;
+import android.content.DialogInterface;
+import android.os.Environment;
+import android.util.Log;
+import android.widget.EditText;
+import android.widget.Toast;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+public final class IcsBookmarkIO {
+    private static final String TAG = "IcsBookmarkIO";
+
+    private static final class ParsedNode {
+        final boolean isFolder;
+        final String title;
+        final String url;
+        final ArrayList<ParsedNode> children;
+        ParsedNode(String folderTitle) {
+            isFolder = true; title = folderTitle; url = null; children = new ArrayList<ParsedNode>();
+        }
+        ParsedNode(String bmTitle, String bmUrl) {
+            isFolder = false; title = bmTitle; url = bmUrl; children = null;
+        }
+    }
+
+    private static boolean isJa() {
+        return Locale.getDefault() != null && "ja".equals(Locale.getDefault().getLanguage());
+    }
+
+    private static boolean isWrapperFolderName(String name) {
+        if (name == null) return true;
+        String n = name.trim().toLowerCase(Locale.US);
+        return n.length() == 0
+            || n.equals("bookmarks") || n.equals("bookmarks bar") || n.equals("bookmarks toolbar")
+            || n.equals("bookmarks menu") || n.equals("other bookmarks") || n.equals("mobile bookmarks")
+            || n.equals("favorites") || n.equals("favorites bar")
+            || n.equals("ブックマーク") || n.equals("ブックマーク バー") || n.equals("ブックマークバー")
+            || n.equals("その他のブックマーク") || n.equals("モバイルのブックマーク") || n.equals("お気に入り");
+    }
+
+    private static String unescapeHtml(String s) {
+        if (s == null || s.indexOf('&') < 0) return s == null ? "" : s;
+        StringBuilder out = new StringBuilder(s.length());
+        int len = s.length();
+        for (int i = 0; i < len; i++) {
+            char c = s.charAt(i);
+            if (c == '&') {
+                int semi = s.indexOf(';', i + 1);
+                if (semi > i && semi - i <= 10) {
+                    String ent = s.substring(i + 1, semi);
+                    if ("amp".equals(ent)) { out.append('&'); i = semi; continue; }
+                    if ("lt".equals(ent)) { out.append('<'); i = semi; continue; }
+                    if ("gt".equals(ent)) { out.append('>'); i = semi; continue; }
+                    if ("quot".equals(ent)) { out.append('"'); i = semi; continue; }
+                    if ("apos".equals(ent) || "#39".equals(ent)) { out.append('\''); i = semi; continue; }
+                    if ("nbsp".equals(ent)) { out.append(' '); i = semi; continue; }
+                    if (ent.startsWith("#x") || ent.startsWith("#X")) {
+                        try { out.append((char) Integer.parseInt(ent.substring(2), 16)); i = semi; continue; } catch (Throwable ignored) {}
+                    } else if (ent.startsWith("#")) {
+                        try { out.append((char) Integer.parseInt(ent.substring(1), 10)); i = semi; continue; } catch (Throwable ignored) {}
+                    }
+                }
+            }
+            out.append(c);
+        }
+        return out.toString();
+    }
+
+    private static String escapeHtml(String s) {
+        if (s == null) return "";
+        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;");
+    }
+
+    private static ParsedNode parseNetscapeHtml(String html) {
+        ParsedNode root = new ParsedNode("");
+        ArrayList<ParsedNode> stack = new ArrayList<ParsedNode>();
+        stack.add(root);
+        String pendingFolder = null;
+
+        // Matches <DL...>, </DL>, <H3...>title</H3>, or <A ... HREF="...">title</A>
+        Pattern tok = Pattern.compile(
+            "(?is)<(/?dl)\\b[^>]*>|<h3\\b[^>]*>(.*?)</h3\\s*>|<a\\b([^>]*)>(.*?)</a\\s*>"
+        );
+        Pattern hrefPat = Pattern.compile("(?is)\\bhref\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))");
+        Matcher m = tok.matcher(html);
+        while (m.find()) {
+            String dlTag = m.group(1);
+            String h3Text = m.group(2);
+            String aAttrs = m.group(3);
+            String aText = m.group(4);
+            if (dlTag != null) {
+                if (dlTag.charAt(0) == '/') {
+                    if (stack.size() > 1) stack.remove(stack.size() - 1);
+                    pendingFolder = null;
+                } else {
+                    if (pendingFolder != null) {
+                        if (stack.size() <= 2 && isWrapperFolderName(pendingFolder)) {
+                            // Flatten top-level standard Chrome/Firefox wrapper folders into target root
+                            stack.add(stack.get(stack.size() - 1));
+                        } else {
+                            ParsedNode folder = new ParsedNode(pendingFolder);
+                            stack.get(stack.size() - 1).children.add(folder);
+                            stack.add(folder);
+                        }
+                        pendingFolder = null;
+                    } else {
+                        stack.add(stack.get(stack.size() - 1));
+                    }
+                }
+            } else if (h3Text != null) {
+                pendingFolder = unescapeHtml(h3Text.replaceAll("<[^>]+>", "")).trim();
+            } else if (aAttrs != null) {
+                pendingFolder = null;
+                Matcher hm = hrefPat.matcher(aAttrs);
+                if (hm.find()) {
+                    String rawUrl = hm.group(1);
+                    if (rawUrl == null) rawUrl = hm.group(2);
+                    if (rawUrl == null) rawUrl = hm.group(3);
+                    String url = unescapeHtml(rawUrl).trim();
+                    String lUrl = url.toLowerCase(Locale.US);
+                    if (lUrl.startsWith("http://") || lUrl.startsWith("https://") || lUrl.startsWith("ftp://") || lUrl.startsWith("javascript:")) {
+                        String title = unescapeHtml(aText != null ? aText.replaceAll("<[^>]+>", "") : "").trim();
+                        if (title.length() == 0) title = url;
+                        stack.get(stack.size() - 1).children.add(new ParsedNode(title, url));
+                    }
+                }
+            }
+        }
+        return root;
+    }
+
+    private static List<File> findHtmlFiles(Context ctx) {
+        ArrayList<File> out = new ArrayList<File>();
+        HashSet<String> seen = new HashSet<String>();
+        ArrayList<File> dirs = new ArrayList<File>();
+        try { dirs.add(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)); } catch (Throwable ignored) {}
+        try {
+            File ext = Environment.getExternalStorageDirectory();
+            if (ext != null) {
+                dirs.add(new File(ext, "Download"));
+                dirs.add(new File(ext, "Downloads"));
+                dirs.add(new File(ext, "Documents"));
+                dirs.add(ext);
+            }
+        } catch (Throwable ignored) {}
+        dirs.add(new File("/sdcard/Download"));
+        dirs.add(new File("/sdcard"));
+        try {
+            File appExt = ctx.getExternalFilesDir(null);
+            if (appExt != null) dirs.add(appExt);
+        } catch (Throwable ignored) {}
+        try {
+            File filesDir = ctx.getFilesDir();
+            if (filesDir != null) dirs.add(filesDir);
+        } catch (Throwable ignored) {}
+
+        for (int i = 0; i < dirs.size(); i++) {
+            File d = dirs.get(i);
+            if (d == null || !d.isDirectory()) continue;
+            File[] files = d.listFiles();
+            if (files == null) continue;
+            for (int j = 0; j < files.length; j++) {
+                File f = files[j];
+                if (f == null || !f.isFile()) continue;
+                String n = f.getName().toLowerCase(Locale.US);
+                if (n.endsWith(".html") || n.endsWith(".htm")) {
+                    String key;
+                    try { key = f.getCanonicalPath(); } catch (Throwable ignored) { key = f.getAbsolutePath(); }
+                    if (seen.add(key)) out.add(f);
+                }
+            }
+        }
+        Collections.sort(out, new Comparator<File>() {
+            @Override
+            public int compare(File a, File b) {
+                boolean ab = a.getName().toLowerCase(Locale.US).indexOf("bookmark") >= 0;
+                boolean bb = b.getName().toLowerCase(Locale.US).indexOf("bookmark") >= 0;
+                if (ab != bb) return ab ? -1 : 1;
+                long diff = b.lastModified() - a.lastModified();
+                return diff < 0 ? -1 : (diff > 0 ? 1 : 0);
+            }
+        });
+        return out;
+    }
+
+    public static void showDialog(final Context ctx, final ClassLoader cl) {
+        if (ctx == null || cl == null) return;
+        final boolean ja = isJa();
+        String[] opts = new String[] {
+            ja ? "HTML からインポート (bookmarks.html)" : "Import from HTML (bookmarks.html)",
+            ja ? "HTML へエクスポート (バックアップ保存)" : "Export to HTML (Backup)"
+        };
+        new AlertDialog.Builder(ctx)
+            .setTitle(ja ? "ブックマーク HTML インポート / エクスポート" : "Bookmark HTML Import / Export")
+            .setItems(opts, new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface dialog, int which) {
+                    if (which == 0) {
+                        showImportPicker(ctx, cl);
+                    } else {
+                        exportBookmarksLive(ctx, cl);
+                    }
+                }
+            })
+            .setNegativeButton(ja ? "閉じる" : "Close", null)
+            .show();
+    }
+
+    private static void showImportPicker(final Context ctx, final ClassLoader cl) {
+        final boolean ja = isJa();
+        final List<File> found = findHtmlFiles(ctx);
+        String[] items = new String[found.size() + 1];
+        for (int i = 0; i < found.size(); i++) {
+            items[i] = found.get(i).getName() + " (" + found.get(i).getParent() + ")";
+        }
+        items[found.size()] = ja ? "ファイルパスを直接入力..." : "Enter file path manually...";
+
+        new AlertDialog.Builder(ctx)
+            .setTitle(ja ? "読み込む bookmarks.html を選択" : "Select bookmarks.html to Import")
+            .setItems(items, new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface dialog, int which) {
+                    if (which < found.size()) {
+                        importBookmarksLive(ctx, cl, found.get(which));
+                    } else {
+                        final EditText et = new EditText(ctx);
+                        et.setSingleLine(true);
+                        et.setText("/sdcard/Download/bookmarks.html");
+                        new AlertDialog.Builder(ctx)
+                            .setTitle(ja ? "bookmarks.html のパスを入力" : "Enter bookmarks.html Path")
+                            .setView(et)
+                            .setPositiveButton(ja ? "インポート" : "Import", new DialogInterface.OnClickListener() {
+                                @Override
+                                public void onClick(DialogInterface d2, int w2) {
+                                    importBookmarksLive(ctx, cl, new File(et.getText().toString().trim()));
+                                }
+                            })
+                            .setNegativeButton(ja ? "キャンセル" : "Cancel", null)
+                            .show();
+                    }
+                }
+            })
+            .setNegativeButton(ja ? "キャンセル" : "Cancel", null)
+            .show();
+    }
+
+    private static String readUtf8(File f) throws Exception {
+        FileInputStream fis = new FileInputStream(f);
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        try {
+            byte[] buf = new byte[16384];
+            int total = 0, n;
+            while ((n = fis.read(buf)) > 0) {
+                total += n;
+                if (total > 8 * 1024 * 1024) break;
+                bos.write(buf, 0, n);
+            }
+        } finally {
+            fis.close();
+        }
+        return new String(bos.toByteArray(), "UTF-8");
+    }
+
+    public static void importBookmarksLive(final Context ctx, final ClassLoader cl, final File htmlFile) {
+        final boolean ja = isJa();
+        if (htmlFile == null || !htmlFile.isFile()) {
+            Toast.makeText(ctx, (ja ? "ファイルが見つかりません: " : "File not found: ") + (htmlFile != null ? htmlFile.getPath() : ""), Toast.LENGTH_LONG).show();
+            return;
+        }
+        final ParsedNode parsed;
+        try {
+            String raw = readUtf8(htmlFile);
+            parsed = parseNetscapeHtml(raw);
+            if (parsed.children.isEmpty()) {
+                Toast.makeText(ctx, ja ? "HTML 内に有効なブックマークが見つかりませんでした" : "No valid bookmarks found in HTML file", Toast.LENGTH_LONG).show();
+                return;
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "HTML parse failed", t);
+            Toast.makeText(ctx, (ja ? "HTML 読み込みエラー: " : "HTML read error: ") + t.getMessage(), Toast.LENGTH_LONG).show();
+            return;
+        }
+
+        try {
+            Class<?> pmCls = cl.loadClass("org.chromium.chrome.browser.profiles.ProfileManager");
+            Class<?> profCls = cl.loadClass("org.chromium.chrome.browser.profiles.Profile");
+            Class<?> bmCls = cl.loadClass("org.chromium.chrome.browser.bookmarks.BookmarkModel");
+            Class<?> bbCls = cl.loadClass("org.chromium.chrome.browser.bookmarks.BookmarkBridge");
+            final Class<?> bmIdCls = cl.loadClass("org.chromium.components.bookmarks.BookmarkId");
+            final Class<?> bmItemCls = cl.loadClass("org.chromium.components.bookmarks.BookmarkItem");
+            final Class<?> gurlCls = cl.loadClass("org.chromium.url.GURL");
+            final Class<?> jnCls = cl.loadClass("J.N");
+
+            Object profile = pmCls.getMethod("b").invoke(null);
+            if (profile == null) {
+                Toast.makeText(ctx, ja ? "Chrome メイン画面を開いてから実行してください" : "Please open a Chrome tab first", Toast.LENGTH_LONG).show();
+                return;
+            }
+            final Object model = bmCls.getMethod("q", profCls).invoke(null, profile);
+            if (model == null) return;
+
+            final Method mFinishLoad = bbCls.getMethod("d", Runnable.class);
+            final Method mGetDefault = bbCls.getMethod("g");
+            final Method mGetMobile = bbCls.getMethod("i");
+            final Method mGetOther = bbCls.getMethod("h");
+            final Method mGetChildren = bbCls.getMethod("f", bmIdCls);
+            final Method mGetItem = bbCls.getMethod("e", bmIdCls);
+            final Field fNativePtr = bbCls.getField("c");
+            final Field fItemTitle = bmItemCls.getField("a");
+            final Field fItemUrl = bmItemCls.getField("b");
+            final Field fItemIsFolder = bmItemCls.getField("d");
+            final Constructor<?> gurlCtor = gurlCls.getConstructor(String.class);
+            final Field fGurlValid = gurlCls.getField("b");
+            final Method mGurlSpec = gurlCls.getMethod("j");
+            final Method mAddFolder = jnCls.getMethod("OIJOO", int.class, int.class, long.class, Object.class, Object.class);
+            final Method mAddBookmark = jnCls.getMethod("OIJOOO", int.class, int.class, long.class, Object.class, Object.class, Object.class);
+
+            mFinishLoad.invoke(model, new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        long nativePtr = fNativePtr.getLong(model);
+                        if (nativePtr == 0L) return;
+                        Object targetRoot = mGetDefault.invoke(model);
+                        if (targetRoot == null) targetRoot = mGetMobile.invoke(model);
+                        if (targetRoot == null) targetRoot = mGetOther.invoke(model);
+                        if (targetRoot == null) {
+                            Toast.makeText(ctx, ja ? "ブックマークフォルダ取得に失敗しました" : "Could not locate bookmark folder", Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        int[] stats = new int[3]; // [0]=addedBookmarks, [1]=addedFolders, [2]=skippedDuplicates
+                        insertNodesRecursive(
+                            parsed, targetRoot, model, nativePtr,
+                            mGetChildren, mGetItem, fItemTitle, fItemUrl, fItemIsFolder,
+                            gurlCtor, fGurlValid, mGurlSpec, mAddFolder, mAddBookmark, stats, 0
+                        );
+                        String msg = ja
+                            ? ("インポート完了\n・ブックマーク追加: " + stats[0] + " 件\n・フォルダ作成: " + stats[1] + " 件\n・重複スキップ: " + stats[2] + " 件")
+                            : ("Import complete\n- Bookmarks added: " + stats[0] + "\n- Folders created: " + stats[1] + "\n- Duplicates skipped: " + stats[2]);
+                        Log.i(TAG, "Imported HTML bookmarks: added=" + stats[0] + " folders=" + stats[1] + " skipped=" + stats[2]);
+                        try {
+                            new AlertDialog.Builder(ctx)
+                                .setTitle(ja ? "ブックマーク インポート完了" : "Bookmarks Imported")
+                                .setMessage(msg)
+                                .setPositiveButton("OK", null)
+                                .show();
+                        } catch (Throwable ignored) {
+                            Toast.makeText(ctx, msg.replace("\n", " / "), Toast.LENGTH_LONG).show();
+                        }
+                    } catch (Throwable t) {
+                        Log.w(TAG, "Live bookmark import failed", t);
+                        Toast.makeText(ctx, (ja ? "インポート失敗: " : "Import failed: ") + t.getMessage(), Toast.LENGTH_LONG).show();
+                    }
+                }
+            });
+        } catch (Throwable t) {
+            Log.w(TAG, "BookmarkModel init failed", t);
+            Toast.makeText(ctx, (ja ? "ブックマーク読込エラー: " : "Bookmark error: ") + t.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private static void insertNodesRecursive(
+            ParsedNode folderNode, Object parentBmId, Object model, long nativePtr,
+            Method mGetChildren, Method mGetItem, Field fItemTitle, Field fItemUrl, Field fItemIsFolder,
+            Constructor<?> gurlCtor, Field fGurlValid, Method mGurlSpec,
+            Method mAddFolder, Method mAddBookmark, int[] stats, int depth) throws Exception {
+        if (depth > 16 || folderNode == null || folderNode.children == null || parentBmId == null) return;
+
+        // Snapshot existing children of this folder for deduplication & subfolder reuse
+        HashSet<String> existingUrls = new HashSet<String>();
+        HashMap<String, Object> existingFolders = new HashMap<String, Object>();
+        int childCount = 0;
+        try {
+            List<?> childIds = (List<?>) mGetChildren.invoke(model, parentBmId);
+            if (childIds != null) {
+                childCount = childIds.size();
+                for (int i = 0; i < childIds.size(); i++) {
+                    Object cid = childIds.get(i);
+                    Object item = mGetItem.invoke(model, cid);
+                    if (item == null) continue;
+                    boolean isF = fItemIsFolder.getBoolean(item);
+                    String ttl = (String) fItemTitle.get(item);
+                    if (isF) {
+                        if (ttl != null) existingFolders.put(ttl, cid);
+                    } else {
+                        Object g = fItemUrl.get(item);
+                        if (g != null) {
+                            String sp = (String) mGurlSpec.invoke(g);
+                            if (sp != null) existingUrls.add(sp);
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+
+        for (int i = 0; i < folderNode.children.size(); i++) {
+            ParsedNode n = folderNode.children.get(i);
+            if (n.isFolder) {
+                String fName = (n.title != null && n.title.length() > 0) ? n.title : "Imported";
+                Object subId = existingFolders.get(fName);
+                if (subId == null) {
+                    subId = mAddFolder.invoke(null, Integer.valueOf(0), Integer.valueOf(childCount), Long.valueOf(nativePtr), parentBmId, fName);
+                    if (subId != null) {
+                        childCount++;
+                        stats[1]++;
+                        existingFolders.put(fName, subId);
+                    }
+                }
+                if (subId != null) {
+                    insertNodesRecursive(n, subId, model, nativePtr,
+                        mGetChildren, mGetItem, fItemTitle, fItemUrl, fItemIsFolder,
+                        gurlCtor, fGurlValid, mGurlSpec, mAddFolder, mAddBookmark, stats, depth + 1);
+                }
+            } else {
+                Object gurl = gurlCtor.newInstance(n.url);
+                if (!fGurlValid.getBoolean(gurl)) continue;
+                String normSpec = (String) mGurlSpec.invoke(gurl);
+                if (normSpec != null && existingUrls.contains(normSpec)) {
+                    stats[2]++;
+                    continue;
+                }
+                Object bmId = mAddBookmark.invoke(null, Integer.valueOf(0), Integer.valueOf(childCount), Long.valueOf(nativePtr), parentBmId, n.title, gurl);
+                if (bmId != null) {
+                    childCount++;
+                    stats[0]++;
+                    if (normSpec != null) existingUrls.add(normSpec);
+                }
+            }
+        }
+    }
+
+    public static void exportBookmarksLive(final Context ctx, final ClassLoader cl) {
+        final boolean ja = isJa();
+        try {
+            Class<?> pmCls = cl.loadClass("org.chromium.chrome.browser.profiles.ProfileManager");
+            Class<?> profCls = cl.loadClass("org.chromium.chrome.browser.profiles.Profile");
+            Class<?> bmCls = cl.loadClass("org.chromium.chrome.browser.bookmarks.BookmarkModel");
+            Class<?> bbCls = cl.loadClass("org.chromium.chrome.browser.bookmarks.BookmarkBridge");
+            final Class<?> bmIdCls = cl.loadClass("org.chromium.components.bookmarks.BookmarkId");
+            final Class<?> bmItemCls = cl.loadClass("org.chromium.components.bookmarks.BookmarkItem");
+            final Class<?> gurlCls = cl.loadClass("org.chromium.url.GURL");
+
+            Object profile = pmCls.getMethod("b").invoke(null);
+            if (profile == null) {
+                Toast.makeText(ctx, ja ? "Chrome メイン画面を開いてから実行してください" : "Please open a Chrome tab first", Toast.LENGTH_LONG).show();
+                return;
+            }
+            final Object model = bmCls.getMethod("q", profCls).invoke(null, profile);
+            if (model == null) return;
+
+            final Method mFinishLoad = bbCls.getMethod("d", Runnable.class);
+            final Method mGetRoot = bbCls.getMethod("k");
+            final Method mGetChildren = bbCls.getMethod("f", bmIdCls);
+            final Method mGetItem = bbCls.getMethod("e", bmIdCls);
+            final Field fItemTitle = bmItemCls.getField("a");
+            final Field fItemUrl = bmItemCls.getField("b");
+            final Field fItemIsFolder = bmItemCls.getField("d");
+            final Method mGurlSpec = gurlCls.getMethod("j");
+
+            mFinishLoad.invoke(model, new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        Object rootId = mGetRoot.invoke(model);
+                        if (rootId == null) return;
+                        StringBuilder html = new StringBuilder();
+                        html.append("<!DOCTYPE NETSCAPE-Bookmark-file-1>\n");
+                        html.append("<META HTTP-EQUIV=\"Content-Type\" CONTENT=\"text/html; charset=UTF-8\">\n");
+                        html.append("<TITLE>Bookmarks</TITLE>\n<H1>Bookmarks</H1>\n<DL><p>\n");
+                        int[] count = new int[1];
+                        exportRecursive(rootId, model, mGetChildren, mGetItem, fItemTitle, fItemUrl, fItemIsFolder, mGurlSpec, html, "    ", count, 0);
+                        html.append("</DL><p>\n");
+
+                        File outFile = pickWritableExportFile(ctx);
+                        FileOutputStream fos = new FileOutputStream(outFile);
+                        try {
+                            fos.write(html.toString().getBytes("UTF-8"));
+                            fos.flush();
+                        } finally {
+                            fos.close();
+                        }
+                        String msg = ja
+                            ? ("エクスポート完了 (" + count[0] + " 件)\n保存先: " + outFile.getAbsolutePath())
+                            : ("Exported " + count[0] + " bookmarks\nSaved to: " + outFile.getAbsolutePath());
+                        Log.i(TAG, "Exported " + count[0] + " bookmarks to " + outFile.getAbsolutePath());
+                        try {
+                            new AlertDialog.Builder(ctx)
+                                .setTitle(ja ? "ブックマーク エクスポート完了" : "Bookmarks Exported")
+                                .setMessage(msg)
+                                .setPositiveButton("OK", null)
+                                .show();
+                        } catch (Throwable ignored) {
+                            Toast.makeText(ctx, msg.replace("\n", " "), Toast.LENGTH_LONG).show();
+                        }
+                    } catch (Throwable t) {
+                        Log.w(TAG, "Bookmark export failed", t);
+                        Toast.makeText(ctx, (ja ? "エクスポート失敗: " : "Export failed: ") + t.getMessage(), Toast.LENGTH_LONG).show();
+                    }
+                }
+            });
+        } catch (Throwable t) {
+            Toast.makeText(ctx, (ja ? "エラー: " : "Error: ") + t.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private static File pickWritableExportFile(Context ctx) {
+        File[] cands = new File[] {
+            new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "chrome_bookmarks.html"),
+            new File("/sdcard/Download/chrome_bookmarks.html"),
+            ctx.getExternalFilesDir(null) != null ? new File(ctx.getExternalFilesDir(null), "chrome_bookmarks.html") : null,
+            new File(ctx.getFilesDir(), "chrome_bookmarks.html")
+        };
+        for (int i = 0; i < cands.length; i++) {
+            File f = cands[i];
+            if (f == null) continue;
+            try {
+                File p = f.getParentFile();
+                if (p != null && !p.exists()) p.mkdirs();
+                if (p != null && p.isDirectory() && p.canWrite()) return f;
+            } catch (Throwable ignored) {}
+        }
+        return new File(ctx.getFilesDir(), "chrome_bookmarks.html");
+    }
+
+    private static void exportRecursive(
+            Object folderId, Object model, Method mGetChildren, Method mGetItem,
+            Field fItemTitle, Field fItemUrl, Field fItemIsFolder, Method mGurlSpec,
+            StringBuilder out, String indent, int[] count, int depth) throws Exception {
+        if (depth > 16 || folderId == null) return;
+        List<?> childIds = (List<?>) mGetChildren.invoke(model, folderId);
+        if (childIds == null) return;
+        for (int i = 0; i < childIds.size(); i++) {
+            Object cid = childIds.get(i);
+            Object item = mGetItem.invoke(model, cid);
+            if (item == null) continue;
+            boolean isF = fItemIsFolder.getBoolean(item);
+            String title = (String) fItemTitle.get(item);
+            if (isF) {
+                List<?> sub = (List<?>) mGetChildren.invoke(model, cid);
+                if (sub == null || sub.isEmpty()) continue;
+                out.append(indent).append("<DT><H3>").append(escapeHtml(title)).append("</H3>\n");
+                out.append(indent).append("<DL><p>\n");
+                exportRecursive(cid, model, mGetChildren, mGetItem, fItemTitle, fItemUrl, fItemIsFolder, mGurlSpec, out, indent + "    ", count, depth + 1);
+                out.append(indent).append("</DL><p>\n");
+            } else {
+                Object g = fItemUrl.get(item);
+                if (g == null) continue;
+                String spec = (String) mGurlSpec.invoke(g);
+                if (spec == null || spec.length() == 0) continue;
+                out.append(indent).append("<DT><A HREF=\"").append(escapeHtml(spec)).append("\">").append(escapeHtml(title)).append("</A>\n");
+                count[0]++;
+            }
         }
     }
 }
